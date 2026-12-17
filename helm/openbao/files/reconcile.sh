@@ -7,7 +7,13 @@ set -eu
 : "${BAO_ADDR:?}" "${WAIT:?}" "${PRUNE:?}" "${UNSEAL_MODE:?}"
 export BAO_CACERT=/openbao/tls/ca.crt
 
-wait_api "$BAO_ADDR" "$WAIT" || { log "API at $BAO_ADDR not reachable"; exit 1; }
+# Shamir: a sealed cluster has no active node, so the active Service has no endpoints. That is a wait for a
+# human, not a failure, and must not hold the release until the timeout.
+if [ "$UNSEAL_MODE" = shamir ]; then
+  wait_api "$BAO_ADDR" 20 || { log "shamir: no active node (sealed, not bootstrapped yet); skipping (see docs/design.md)"; exit 0; }
+else
+  wait_api "$BAO_ADDR" "$WAIT" || { log "API at $BAO_ADDR not reachable"; exit 1; }
+fi
 
 # Shamir: nothing can be reconciled until an operator has unsealed and bootstrapped once. That is a wait,
 # not a failure of the release.
