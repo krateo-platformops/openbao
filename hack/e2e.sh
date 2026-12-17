@@ -27,7 +27,13 @@ diag() {
   kubectl get pods,jobs,cronjobs,pvc,cm,certificate -A -o wide 2>&1 | grep -E 'bao-|cert-manager|e2e-' | head -80
   for ns in $NS_A $NS_B; do
     for j in init ca reconcile; do echo "-- $ns job/openbao-$j"; kubectl logs -n "$ns" "job/openbao-$j" --all-containers --tail=60 2>&1; done
-    kubectl logs -n "$ns" openbao-0 -c openbao --tail=40 2>&1
+    for i in 0 1 2; do
+      echo "-- $ns openbao-$i status"
+      kubectl exec -n "$ns" "openbao-$i" -c openbao -- bao status -format=json 2>&1 \
+        | jq -c '{initialized,sealed,t,progress:.progress,n,storage_type,ha_mode}' 2>&1 || true
+      echo "-- $ns openbao-$i log"
+      kubectl logs -n "$ns" "openbao-$i" -c openbao --tail=40 2>&1
+    done
   done
 }
 # shellcheck disable=SC2154
@@ -45,6 +51,21 @@ unsealed() { # NS POD
 }
 # the API answers (sealed is fine: exit 2); exit 1 is a transport error
 api_up() { local rc=0; bao_in "$1" "$2" bao status -format=json >/dev/null 2>&1 || rc=$?; [ "$rc" -ne 1 ]; }
+initialized() { # NS POD
+  bao_in "$1" "$2" bao status -format=json 2>/dev/null | jq -e '.initialized == true' >/dev/null
+}
+# unseal_pod NS POD SHARE...: feeds shares until the pod reports unsealed, prints only the progress counters
+unseal_pod() {
+  local ns=$1 pod=$2 share st; shift 2
+  for share in "$@"; do
+    if ! st=$(bao_in "$ns" "$pod" bao operator unseal -format=json "$share" 2>&1); then
+      log "$pod: unseal call failed: $(printf '%s' "$st" | tr '\n' ' ' | cut -c1-200)"; return 1
+    fi
+    log "$pod: $(printf '%s' "$st" | jq -c '{sealed,progress,t}')"
+    printf '%s' "$st" | jq -e '.sealed == false' >/dev/null && return 0
+  done
+  return 1
+}
 all_unsealed() { for i in 0 1 2; do unsealed "$1" "openbao-$i" || return 1; done; }
 
 # ---------------------------------------------------------------- throwaway PGP keys
@@ -129,7 +150,6 @@ kubectl get cm openbao-init-output -n "$NS_A" -o jsonpath='{.data.init-output\.j
 jq -e '.unseal_keys_b64 | length == 5' "$WORK/init-a.json" >/dev/null || fail "A: expected 5 encrypted unseal shares"
 unsealed "$NS_A" openbao-0 && fail "A: pod 0 is unsealed before any human unsealed it"
 
-log "A: init output shape (ciphertext prefixes only): $(describe_init "$WORK/init-a.json")"
 log "A: decrypting shares in-test"
 SHARES_A=()
 for i in 0 1 2 3 4; do
@@ -139,15 +159,24 @@ done
 ROOT_A=$(decrypt_b64 "$(jq -r .root_token "$WORK/init-a.json")")
 case $ROOT_A in s.*|hvs.*) ;; *) fail "A: decrypted root token does not look like a token";; esac
 
-log "A: unsealing 3 pods with 3 shares each"
-for i in 0 1 2; do
-  retry 180 api_up "$NS_A" "openbao-$i" || true
-  for k in 0 1 2; do
-    retry 120 bao_in "$NS_A" "openbao-$i" bao operator unseal "${SHARES_A[$k]}" || true
-  done
+log "A: control: followers cannot join while the leader is sealed, so they are uninitialised before any human acts"
+for i in 1 2; do
+  retry 180 api_up "$NS_A" "openbao-$i" || fail "A: openbao-$i API never answered"
+  initialized "$NS_A" "openbao-$i" && fail "A: openbao-$i is initialised although the leader is still sealed"
 done
-retry 240 all_unsealed "$NS_A" || fail "A: pods did not all unseal"
-
+log "A: step 1: unseal the first pod (the one the init Job initialised) with 3 shares"
+retry 180 api_up "$NS_A" openbao-0 || fail "A: openbao-0 API never answered"
+unseal_pod "$NS_A" openbao-0 "${SHARES_A[@]:0:3}" || fail "A: openbao-0 did not unseal with 3 shares"
+retry 120 unsealed "$NS_A" openbao-0 || fail "A: openbao-0 not unsealed"
+log "A: step 2: with the leader unsealed the followers must join by themselves (retry_join); no human action"
+for i in 1 2; do
+  retry 180 initialized "$NS_A" "openbao-$i" || fail "A: openbao-$i did not join the cluster after the leader was unsealed"
+  log "A: openbao-$i joined (initialised, still sealed)"
+done
+log "A: step 3: unseal each follower with 3 shares"
+for i in 1 2; do
+  unseal_pod "$NS_A" "openbao-$i" "${SHARES_A[@]:0:3}" || fail "A: openbao-$i did not unseal with 3 shares"
+done
 log "A: bootstrap from docs/design.md (root token only inside this script)"
 bao_a() { bao_in "$NS_A" openbao-0 env "BAO_TOKEN=$ROOT_A" bao "$@"; }
 retry 120 bao_a auth list || fail "A: root token rejected"
