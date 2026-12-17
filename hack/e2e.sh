@@ -249,6 +249,9 @@ log "B: deleting all 3 pods; they must come back unsealed with no human"
 kubectl delete pod -n "$NS_B" -l app.kubernetes.io/component=server --wait=true
 retry 120 kubectl wait --for=condition=Ready pod/openbao-0 pod/openbao-1 pod/openbao-2 -n "$NS_B" --timeout=5s || true
 retry 300 all_unsealed "$NS_B" || fail "B: pods did not auto-unseal after deletion"
+# unsealed is not yet serving: wait for the leader election to label one pod active (what the openbao-active Service selects)
+retry 120 test -n "$(kubectl get pod -n "$NS_B" -l openbao-active=true -o name)" || fail "B: no pod became active after the restart"
+log "B: all 3 pods unsealed again and $(kubectl get pod -n "$NS_B" -l openbao-active=true -o name) is active, with no human action"
 log "B: helm test again after the restart"
 helm test openbao -n "$NS_B" --timeout 5m --logs | tee "$WORK/helm-test-b2.log"
 
