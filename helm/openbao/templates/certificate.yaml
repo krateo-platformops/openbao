@@ -1,0 +1,40 @@
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $cm := .Values.tls.certManager -}}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $fn }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "openbao.tlsSecret" . }}
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  issuerRef:
+    name: {{ $cm.issuerRef.name }}
+    kind: {{ $cm.issuerRef.kind }}
+    group: {{ $cm.issuerRef.group }}
+  privateKey:
+    algorithm: {{ $cm.privateKey.algorithm }}
+    size: {{ $cm.privateKey.size }}
+    rotationPolicy: Always
+  usages: [digital signature, key encipherment, server auth, client auth]
+  ipAddresses: ["127.0.0.1"]
+  dnsNames:
+    - {{ $fn }}
+    - {{ $fn }}.{{ $ns }}
+    - {{ $fn }}.{{ $ns }}.svc
+    - {{ $fn }}-active
+    - {{ $fn }}-active.{{ $ns }}
+    - {{ $fn }}-active.{{ $ns }}.svc
+    - {{ $fn }}-active.{{ $ns }}.svc.cluster.local
+    - {{ $fn }}.{{ $ns }}.svc.cluster.local
+    - "*.{{ $fn }}-internal"
+    - "*.{{ $fn }}-internal.{{ $ns }}"
+    - "*.{{ $fn }}-internal.{{ $ns }}.svc"
+    - "*.{{ $fn }}-internal.{{ $ns }}.svc.cluster.local"
+    - localhost
+    {{- range $cm.extraDnsNames }}
+    - {{ . }}
+    {{- end }}

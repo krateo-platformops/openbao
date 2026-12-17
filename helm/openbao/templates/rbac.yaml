@@ -1,0 +1,88 @@
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+# service_registration "kubernetes": the server labels its own pod (active, sealed, initialized).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-registration
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, watch, list, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-registration
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $fn }}-registration}
+subjects:
+  - {kind: ServiceAccount, name: {{ $fn }}, namespace: {{ $ns }}}
+{{- if .Values.rbac.authDelegator }}
+---
+# The Kubernetes auth method asks the apiserver to review the tokens consumers present.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $ns }}-{{ $fn }}-auth-delegator
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:auth-delegator"}
+subjects:
+  - {kind: ServiceAccount, name: {{ $fn }}, namespace: {{ $ns }}}
+{{- end }}
+---
+# The init job publishes the PGP encrypted init output; the status job updates the status ConfigMap.
+# Neither can read Secrets, and the reconciler needs no Kubernetes permission at all.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-init
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-init
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $fn }}-init}
+subjects:
+  - {kind: ServiceAccount, name: {{ include "openbao.sa" (list . "init") }}, namespace: {{ $ns }}}
+{{- if .Values.status.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-status
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ .Values.status.configMapName | quote }}]
+    verbs: [get, patch, update]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-status
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $fn }}-status}
+subjects:
+  - {kind: ServiceAccount, name: {{ include "openbao.sa" (list . "status") }}, namespace: {{ $ns }}}
+{{- end }}

@@ -1,0 +1,91 @@
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $cm := .Values.ca.configMapName -}}
+{{- $nss := fromJsonArray (include "openbao.caNamespaces" .) -}}
+# One Role per target namespace: it may only create ConfigMaps there and change the one named CA ConfigMap.
+{{- range $nss }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-ca-{{ $ns }}
+  namespace: {{ . }}
+  labels: {{- include "openbao.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $cm | quote }}]
+    verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-ca-{{ $ns }}
+  namespace: {{ . }}
+  labels: {{- include "openbao.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $fn }}-ca-{{ $ns }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ include "openbao.sa" (list $ "ca") }}, namespace: {{ $ns }}}
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "openbao.sa" (list . "ca") }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-ca
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        {{- include "openbao.clientLabels" . | nindent 8 }}
+        app.kubernetes.io/component: ca
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "openbao.sa" (list . "ca") }}
+      {{- include "openbao.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: ca
+          image: {{ include "openbao.toolsImage" . | quote }}
+          imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+          command: [sh, /scripts/ca.sh]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: CM_NAME, value: {{ $cm | quote }}}
+            - {name: NAMESPACES, value: {{ join " " $nss | quote }}}
+            - {name: HOME, value: /tmp}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: ca, mountPath: /ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
+        - name: ca
+          secret:
+            secretName: {{ include "openbao.tlsSecret" . }}
+            items: [{key: ca.crt, path: ca.crt}]
+        - {name: tmp, emptyDir: {}}

@@ -1,0 +1,44 @@
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+# Headless: stable per-pod names for raft peers and for the init job (publishes not ready addresses).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-internal
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{- include "openbao.serverSelector" . | nindent 4 }}
+  ports:
+    - {name: https, port: 8200, targetPort: 8200}
+    - {name: https-internal, port: 8201, targetPort: 8201}
+---
+# Any unsealed server (standbys forward to the active node).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "openbao.serverSelector" . | nindent 4 }}
+    openbao-sealed: "false"
+  ports:
+    - {name: https, port: 8200, targetPort: 8200, appProtocol: https}
+---
+# The active node only: the address consumers and this chart's jobs use.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-active
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "openbao.serverSelector" . | nindent 4 }}
+    openbao-active: "true"
+  ports:
+    - {name: https, port: 8200, targetPort: 8200, appProtocol: https}

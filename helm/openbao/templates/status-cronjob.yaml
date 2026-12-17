@@ -1,0 +1,78 @@
+{{- if .Values.status.enabled }}
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fn }}-status
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.status.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 240
+      template:
+        metadata:
+          labels:
+            {{- include "openbao.clientLabels" . | nindent 12 }}
+            app.kubernetes.io/component: status
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "openbao.sa" (list . "status") }}
+          {{- include "openbao.imagePullSecrets" . | nindent 10 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 1000
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+            - name: collect
+              image: {{ include "openbao.image" . | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: [sh, /scripts/status.sh]
+              securityContext: &sc
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              env:
+                - {name: FULLNAME, value: {{ $fn | quote }}}
+                - {name: RELEASE_NS, value: {{ $ns | quote }}}
+                - {name: REPLICAS, value: {{ .Values.replicas | quote }}}
+                - {name: UNSEAL_MODE, value: {{ .Values.unseal.mode | quote }}}
+                - {name: ACTIVE_ADDR, value: {{ include "openbao.activeAddr" . | quote }}}
+                - {name: HOME, value: /tmp}
+              volumeMounts:
+                - {name: scripts, mountPath: /scripts, readOnly: true}
+                - {name: tls, mountPath: /openbao/tls, readOnly: true}
+                - {name: out, mountPath: /out}
+                - {name: tmp, mountPath: /tmp}
+          containers:
+            - name: publish
+              image: {{ include "openbao.toolsImage" . | quote }}
+              imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+              command: [sh, /scripts/publish-status.sh]
+              securityContext: *sc
+              env:
+                - {name: CM_NAME, value: {{ .Values.status.configMapName | quote }}}
+                - {name: NS, value: {{ $ns | quote }}}
+                - {name: KMS_MODE, value: {{ if not .Values.kmsPlugin.enabled }}disabled{{ else if .Values.kmsPlugin.daemonSet.enabled }}daemonset{{ else }}external{{ end }}}
+                - {name: KMS_DS, value: {{ printf "%s-kms-plugin" $fn | quote }}}
+                - {name: HOME, value: /tmp}
+              volumeMounts:
+                - {name: scripts, mountPath: /scripts, readOnly: true}
+                - {name: out, mountPath: /out}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
+            - name: tls
+              secret:
+                secretName: {{ include "openbao.tlsSecret" . }}
+                items: [{key: ca.crt, path: ca.crt}]
+            - {name: out, emptyDir: {medium: Memory}}
+            - {name: tmp, emptyDir: {}}
+{{- end }}

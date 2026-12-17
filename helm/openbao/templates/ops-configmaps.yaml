@@ -1,0 +1,82 @@
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $keys := fromJsonArray (include "openbao.allKeys" .) -}}
+{{- $cons := fromJsonArray (include "openbao.allConsumers" .) -}}
+# Scripts run by the chart's jobs. They are static files; everything variable arrives as env or as the
+# desired-state ConfigMap below.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-scripts
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+data:
+  {{- range $f := list "common.sh" "init.sh" "publish.sh" "reconcile.sh" "status.sh" "ca.sh" "publish-status.sh" "conformance.sh" }}
+  {{ $f }}: |
+    {{- $.Files.Get (printf "files/%s" $f) | nindent 4 }}
+  {{- end }}
+---
+# Desired state: transit keys, consumers and the policies the reconciler and the chart's own roles run with.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-ops
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+data:
+  keys.tsv: |
+    {{- range $keys }}
+    {{ .name }} {{ .type }} {{ .rotationPeriod }}
+    {{- end }}
+  consumers.tsv: |
+    {{- range $cons }}
+    {{ .name }} {{ .sa }} {{ .ns }}
+    {{- end }}
+  {{- range $cons }}
+  policy-consumer-{{ .name }}.hcl: |
+    {{- $c := . }}
+    {{- range $k := .keys }}
+    {{- range $op := $c.operations }}
+    path "transit/{{ if eq $op "sign" }}sign{{ else if eq $op "verify" }}verify{{ else if eq $op "encrypt" }}encrypt{{ else }}decrypt{{ end }}/{{ $k }}" {
+      capabilities = ["update"]
+    }
+    {{- if has $op (list "sign" "verify") }}
+    path "transit/{{ $op }}/{{ $k }}/*" {
+      capabilities = ["update"]
+    }
+    {{- end }}
+    {{- end }}
+    path "transit/keys/{{ $k }}" {
+      capabilities = ["read"]
+    }
+    {{- end }}
+  {{- end }}
+  policy-reconciler.hcl: |
+    # Creates and configures transit keys (never deletes one), and manages only consumer-* policies and roles.
+    path "sys/mounts" { capabilities = ["read"] }
+    path "sys/mounts/transit" { capabilities = ["create", "read", "update"] }
+    path "transit/keys" { capabilities = ["list"] }
+    path "transit/keys/*" { capabilities = ["create", "read", "update", "list"] }
+    path "sys/policies/acl" { capabilities = ["list"] }
+    path "sys/policies/acl/consumer-*" { capabilities = ["create", "read", "update", "delete"] }
+    path "auth/kubernetes/role" { capabilities = ["list"] }
+    path "auth/kubernetes/role/consumer-*" { capabilities = ["create", "read", "update", "delete"] }
+  policy-status.hcl: |
+    path "sys/storage/raft/configuration" { capabilities = ["read"] }
+    path "transit/keys" { capabilities = ["list"] }
+  policy-snapshot.hcl: |
+    path "sys/storage/raft/snapshot" { capabilities = ["read"] }
+{{- if .Values.init.enabled }}
+---
+# PUBLIC keys only. One file per share.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-pgp
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+data:
+  {{- range $i, $k := .Values.init.pgpPublicKeys }}
+  key-{{ printf "%02d" $i }}: {{ $k | quote }}
+  {{- end }}
+{{- end }}

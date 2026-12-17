@@ -1,0 +1,78 @@
+suite: every unseal mode renders its own profile and nothing of the others
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml, templates/serviceaccounts.yaml, templates/statefulset.yaml]
+tests:
+  - it: shamir has no seal stanza and no plugin
+    values: [../ci/values-shamir.yaml]
+    template: templates/configmap.yaml
+    asserts:
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'seal "'}
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'plugin'}
+  - it: gcpckms renders the stanza, the plugin and the workload identity annotation
+    values: [../ci/values-gcpckms.yaml]
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "gcpckms" \{\n *project *= "example-project"'}
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'plugin "kms" "gcpckms" \{\n *image = "ghcr.io/openbao/openbao-plugin-kms-gcp'}
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'awskms|azurekeyvault|pkcs11|transit'}
+  - it: gcpckms annotates the server ServiceAccount (workload identity), never a credential
+    values: [../ci/values-gcpckms.yaml]
+    template: templates/serviceaccounts.yaml
+    documentIndex: 0
+    asserts:
+      - equal: {path: 'metadata.annotations["iam.gke.io/gcp-service-account"]', value: openbao-unseal@example-project.iam.gserviceaccount.com}
+  - it: awskms renders the stanza and the IRSA annotation
+    values: [../ci/values-awskms.yaml]
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "awskms" \{\n *region *= "eu-central-1"\n *kms_key_id *= "11111111'}
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'access_key|secret_key'}
+  - it: awskms annotates the ServiceAccount with the role
+    values: [../ci/values-awskms.yaml]
+    template: templates/serviceaccounts.yaml
+    documentIndex: 0
+    asserts:
+      - equal: {path: 'metadata.annotations["eks.amazonaws.com/role-arn"]', value: "arn:aws:iam::123456789012:role/openbao-unseal"}
+  - it: azurekeyvault renders the stanza without a client secret
+    values: [../ci/values-azurekeyvault.yaml]
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "azurekeyvault" \{\n *tenant_id *= "00000000'}
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'client_secret'}
+  - it: azurekeyvault labels the pod for workload identity
+    values: [../ci/values-azurekeyvault.yaml]
+    template: templates/statefulset.yaml
+    asserts:
+      - equal: {path: 'spec.template.metadata.labels["azure.workload.identity/use"]', value: "true"}
+  - it: pkcs11 renders the stanza, a preinstalled plugin command and takes the PIN from a Secret reference
+    values: [../ci/values-pkcs11.yaml]
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "pkcs11" \{\n *lib *= "/hsm/libpkcs11.so"', }
+        template: templates/configmap.yaml
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'plugin "kms" "pkcs11" \{\n *command = "openbao-plugin-kms-pkcs11"'}
+        template: templates/configmap.yaml
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'pin'}
+        template: templates/configmap.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BAO_HSM_PIN, valueFrom: {secretKeyRef: {name: hsm-pin, key: pin}}}
+        template: templates/statefulset.yaml
+  - it: transit seal takes the token from a Secret reference and the CA from a mounted Secret
+    values: [../ci/values-transit.yaml]
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "transit" \{\n *address *= "https://root-bao.example.internal:8200"'}
+        template: templates/configmap.yaml
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'token'}
+        template: templates/configmap.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BAO_TOKEN, valueFrom: {secretKeyRef: {name: unseal-token, key: token}}}
+        template: templates/statefulset.yaml
+  - it: only the chosen mode's env reaches the server (shamir has none of the unseal env)
+    values: [../ci/values-shamir.yaml]
+    template: templates/statefulset.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BAO_TOKEN}
+          any: true

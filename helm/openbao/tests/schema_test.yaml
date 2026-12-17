@@ -1,0 +1,99 @@
+suite: schema and render-time refusals
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml]
+values: [../ci/values-shamir.yaml]
+tests:
+  - it: refuses an unknown top-level key
+    set: {bogus: 1}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an unknown unseal mode
+    set: {unseal.mode: file}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an unknown key inside a mode block
+    values: [../ci/values-gcpckms.yaml]
+    set: {unseal.gcpckms.credentialsJson: x}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an even or single replica count
+    set: {replicas: 2}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses one replica (no dev mode, no single node)
+    set: {replicas: 1}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an exportable key
+    set: {transit.keys: [{name: k, type: ed25519, exportable: true}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an unknown key type
+    set: {transit.keys: [{name: k, type: rsa-4096}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a rotation period that is not hours
+    set: {transit.keys: [{name: k, type: ed25519, rotationPeriod: 30d}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an unknown operation
+    set: {consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [export], keys: [k]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a consumer field typo
+    set: {consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [sign], keys: [k]}, sa: x}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a consumer without a policy
+    set: {consumers: [{name: c, serviceAccount: a, namespace: n}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a consumer naming a key that is not declared
+    set: {consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [sign], keys: [nope]}}]}
+    asserts: [{failedTemplate: {errorPattern: 'not in transit.keys'}}]
+  - it: refuses signing with an encryption key
+    set:
+      transit.keys: [{name: k, type: aes256-gcm96}]
+      consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [sign], keys: [k]}}]
+    asserts: [{failedTemplate: {errorPattern: 'needs an ed25519 key'}}]
+  - it: refuses encrypting with a signing key
+    set:
+      transit.keys: [{name: k, type: ed25519}]
+      consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k]}}]
+    asserts: [{failedTemplate: {errorPattern: 'needs an aes256-gcm96 key'}}]
+  - it: refuses a missing issuer
+    set: {tls.certManager.issuerRef.name: ""}
+    asserts: [{failedTemplate: {errorPattern: 'issuerRef.name is required'}}]
+  - it: refuses init without exactly one PGP key per share
+    set: {init.pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA]}
+    asserts: [{failedTemplate: {errorPattern: 'every share is PGP encrypted'}}]
+  - it: refuses a key that is not base64
+    set: {init.pgpPublicKeys: ["-----BEGIN PGP PUBLIC KEY BLOCK-----", b, c, d, e]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a threshold above the share count
+    set: {init.threshold: 6}
+    asserts: [{failedTemplate: {errorPattern: 'threshold'}}]
+  - it: refuses gcpckms without its required fields
+    set: {unseal.mode: gcpckms}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a cloud seal without a plugin source
+    values: [../ci/values-gcpckms.yaml]
+    set: {unseal.gcpckms.plugin.image: ""}
+    asserts: [{failedTemplate: {errorPattern: 'ships this seal as a plugin'}}]
+  - it: refuses a plugin image that is not pinned by digest
+    values: [../ci/values-gcpckms.yaml]
+    set: {unseal.gcpckms.plugin.image: "ghcr.io/openbao/openbao-plugin-kms-gcp:v0.1.1"}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses transit seal without a token reference
+    values: [../ci/values-transit.yaml]
+    set: {unseal.transit.tokenSecretRef.name: ""}
+    asserts: [{failedTemplate: {errorPattern: 'tokenSecretRef is required'}}]
+  - it: refuses a plain http transit seal address
+    values: [../ci/values-transit.yaml]
+    set: {unseal.transit.address: "http://x:8200"}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses backup without a bucket
+    set: {backup.enabled: true}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses the KMS plugin without an address
+    set: {kmsPlugin.enabled: true}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an unpinned ClusterIssuer kind
+    set: {tls.certManager.issuerRef.kind: Other}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses the default values (no operator keys, no issuer) rather than render a key service nobody can recover
+    values: []
+    set: {init.pgpPublicKeys: [], tls.certManager.issuerRef.name: i}
+    asserts: [{failedTemplate: {errorPattern: 'PGP'}}]
+  - it: accepts the full fixture
+    values: [../ci/values-full.yaml]
+    asserts: [{isKind: {of: ConfigMap}}]

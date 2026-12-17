@@ -1,0 +1,23 @@
+# GKE: Cloud KMS auto-unseal through workload identity. No credential in values or in a Secret.
+tls:
+  certManager:
+    issuerRef: {name: platform-ca, kind: ClusterIssuer}
+unseal:
+  mode: gcpckms
+  gcpckms:
+    project: my-project
+    region: europe-west3
+    keyRing: openbao
+    cryptoKey: unseal
+    gcpServiceAccount: openbao-unseal@my-project.iam.gserviceaccount.com   # needs cloudkms.cryptoKeyEncrypterDecrypter on the key
+    plugin:
+      image: ghcr.io/openbao/openbao-plugin-kms-gcp:v0.1.1@sha256:<digest of that tag>
+init:
+  shares: 5
+  threshold: 3
+  pgpPublicKeys:   # gpg --export <key id> | base64 -w0, one per share holder
+    - <base64 public key 1>
+    - <base64 public key 2>
+    - <base64 public key 3>
+    - <base64 public key 4>
+    - <base64 public key 5>

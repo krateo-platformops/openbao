@@ -1,0 +1,143 @@
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $plugin := include "openbao.sealPlugin" . -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fn }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  serviceName: {{ $fn }}-internal
+  replicas: {{ .Values.replicas }}
+  podManagementPolicy: Parallel
+  updateStrategy: {type: RollingUpdate}
+  selector:
+    matchLabels: {{- include "openbao.serverSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "openbao.serverSelector" . | nindent 8 }}
+        {{- with (include "openbao.unsealPodLabels" .) }}{{ . | nindent 8 }}{{ end }}
+        {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{ end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}{{ toYaml . | nindent 8 }}{{ end }}
+    spec:
+      serviceAccountName: {{ $fn }}
+      {{- include "openbao.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      affinity:
+        podAntiAffinity:
+          {{- if eq .Values.antiAffinity.mode "required" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: {{ .Values.antiAffinity.topologyKey }}
+              labelSelector:
+                matchLabels: {{- include "openbao.serverSelector" . | nindent 18 }}
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: {{ .Values.antiAffinity.topologyKey }}
+                labelSelector:
+                  matchLabels: {{- include "openbao.serverSelector" . | nindent 20 }}
+          {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: openbao
+          image: {{ include "openbao.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [bao]
+          args: [server, -config=/openbao/config/config.hcl]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: BAO_K8S_POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: BAO_K8S_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+            - {name: BAO_RAFT_NODE_ID, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: BAO_API_ADDR, value: "https://$(POD_NAME).{{ $fn }}-internal.{{ $ns }}.svc:8200"}
+            - {name: BAO_CLUSTER_ADDR, value: "https://$(POD_NAME).{{ $fn }}-internal.{{ $ns }}.svc:8201"}
+            # the container's own CLI (probes, exec) talks to itself over TLS with the issuer's CA
+            - {name: BAO_ADDR, value: "https://127.0.0.1:8200"}
+            - {name: BAO_CACERT, value: /openbao/tls/ca.crt}
+            - {name: HOME, value: /home/openbao}
+            {{- with (include "openbao.unsealEnv" .) }}{{ . | nindent 12 }}{{ end }}
+            {{- with .Values.extraEnv }}{{ toYaml . | nindent 12 }}{{ end }}
+          ports:
+            - {name: https, containerPort: 8200}
+            - {name: https-internal, containerPort: 8201}
+          # Ready means "the process answers", whatever the seal state: a sealed or not yet initialised node
+          # must not block `helm install --wait`, and the init job reaches nodes by pod name. Traffic is kept
+          # off sealed nodes by the openbao-sealed label selector of the client Service, not by readiness.
+          readinessProbe:
+            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200", port: 8200, scheme: HTTPS}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200", port: 8200, scheme: HTTPS}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 5
+          lifecycle:
+            preStop:
+              exec: {command: [sh, -c, "sleep 5"]}
+          {{- with .Values.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - {name: data, mountPath: /openbao/data}
+            - {name: config, mountPath: /openbao/config, readOnly: true}
+            - {name: tls, mountPath: /openbao/tls, readOnly: true}
+            - {name: home, mountPath: /home/openbao}
+            - {name: tmp, mountPath: /tmp}
+            {{- if $plugin }}
+            - {name: plugins, mountPath: /openbao/plugins}
+            {{- end }}
+            {{- with (include "openbao.unsealMounts" .) }}{{ . | nindent 12 }}{{ end }}
+            {{- with .Values.extraVolumeMounts }}{{ toYaml . | nindent 12 }}{{ end }}
+      volumes:
+        - name: config
+          configMap: {name: {{ $fn }}-config}
+        - name: tls
+          secret: {secretName: {{ include "openbao.tlsSecret" . }}, defaultMode: 0440}
+        - {name: home, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+        {{- if $plugin }}
+        - {name: plugins, emptyDir: {}}
+        {{- end }}
+        {{- with (include "openbao.unsealVolumes" .) }}{{ . | nindent 8 }}{{ end }}
+        {{- with .Values.extraVolumes }}{{ toYaml . | nindent 8 }}{{ end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels: {{- include "openbao.selectorLabelsOnly" . | nindent 10 }}
+      spec:
+        accessModes: [{{ .Values.storage.accessMode }}]
+        {{- with .Values.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests: {storage: {{ .Values.storage.size }}}

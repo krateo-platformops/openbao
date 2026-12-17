@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.19.0
+      # Chart.yaml and values.yaml carry the CHART_VERSION placeholder; release-tag.yaml stamps the real
+      # version from the tag. helm lint rejects a non-semver version, so hack/stamp.sh stamps a throwaway one
+      # into a COPY of the chart (the working tree stays untouched).
+      - name: Chart.yaml keeps the CHART_VERSION placeholder
+        run: |
+          grep -q '^version: CHART_VERSION$' helm/openbao/Chart.yaml
+          grep -q '^appVersion: "CHART_VERSION"$' helm/openbao/Chart.yaml
+      - name: Install helm-unittest
+        run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1
+      - name: Lint, render every unseal mode, no key material, unit tests
+        run: hack/test.sh
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck the job scripts and the test scripts
+        run: |
+          shellcheck -s sh -S warning helm/openbao/files/*.sh hack/stamp.sh
+          shellcheck -s bash -S warning hack/test.sh hack/e2e.sh

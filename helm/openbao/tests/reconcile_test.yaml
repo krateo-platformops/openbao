@@ -1,0 +1,75 @@
+suite: declarative keys, consumers and policies
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/ops-configmaps.yaml]
+tests:
+  - it: keys.tsv lists the declared key and the conformance probe key
+    values: [../ci/values-shamir.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: 'data["keys.tsv"]', pattern: 'audit-checkpoint ed25519 720h'}
+      - matchRegex: {path: 'data["keys.tsv"]', pattern: 'conformance-probe ed25519 0'}
+  - it: the sign consumer gets sign on its key and read of the public key, nothing else
+    values: [../ci/values-shamir.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: 'data["policy-consumer-audit-checkpoint-signer.hcl"]', pattern: 'path "transit/sign/audit-checkpoint" \{\n *capabilities = \["update"\]'}
+      - matchRegex: {path: 'data["policy-consumer-audit-checkpoint-signer.hcl"]', pattern: 'path "transit/keys/audit-checkpoint" \{\n *capabilities = \["read"\]'}
+      - notMatchRegex: {path: 'data["policy-consumer-audit-checkpoint-signer.hcl"]', pattern: 'verify|encrypt|decrypt|export|delete|sudo'}
+  - it: consumers.tsv binds the ServiceAccount and namespace
+    values: [../ci/values-shamir.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: 'data["consumers.tsv"]', pattern: 'audit-checkpoint-signer audit-signer krateo-system'}
+  - it: the reconciler policy cannot delete keys, touch other policies or read secrets
+    values: [../ci/values-shamir.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - notMatchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'transit/keys/\*" \{ capabilities = \[[^]]*"delete"'}
+      - notMatchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'sudo|sys/auth|secret/|sys/policies/acl/\*'}
+      - matchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'sys/policies/acl/consumer-\*'}
+  - it: default consumers are none apart from the conformance probe
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    values: [../ci/values-gcpckms.yaml]
+    asserts:
+      - equal: {path: 'data["consumers.tsv"]', value: "conformance-probe openbao-conformance-consumer krateo-system\n"}
+  - it: with the probe off and no consumers the lists are empty
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    values: [../ci/values-gcpckms.yaml]
+    set: {conformanceProbe.enabled: false}
+    asserts:
+      - equal: {path: 'data["consumers.tsv"]', value: ""}
+  - it: encrypt and decrypt consumers get encrypt and decrypt only
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    values: [../ci/values-full.yaml]
+    asserts:
+      - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'transit/encrypt/payload'}
+      - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'transit/decrypt/payload'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'sign'}
+  - it: the apiserver KMS key and policy exist only when the plugin is enabled
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    values: [../ci/values-full.yaml]
+    asserts:
+      - matchRegex: {path: 'data["keys.tsv"]', pattern: 'kms-apiserver aes256-gcm96 720h'}
+      - matchRegex: {path: 'data["policy-consumer-kms-apiserver.hcl"]', pattern: 'transit/decrypt/kms-apiserver'}
+  - it: PGP public keys go to a ConfigMap, one file per share, and only when init is enabled
+    values: [../ci/values-shamir.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 2
+    asserts:
+      - equal: {path: 'data["key-04"]', value: EEEEEEEEEEEEEEEEEEEEEEEE}
+  - it: the scripts ConfigMap carries every script
+    values: [../ci/values-shamir.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 0
+    asserts:
+      - matchRegex: {path: 'data["init.sh"]', pattern: 'recovery-pgp-keys'}
+      - matchRegex: {path: 'data["reconcile.sh"]', pattern: 'token revoke -self'}
+      - matchRegex: {path: 'data["conformance.sh"]', pattern: 'PASS'}

@@ -1,0 +1,22 @@
+# Changelog
+
+## Unreleased
+
+### Added
+
+- First version of the `openbao` platform chart: OpenBao 2.7.3 as the platform's own key service.
+- Three-node raft HA on PVCs, PodDisruptionBudget, required anti-affinity, API TLS from a cert-manager
+  Certificate (configurable issuer), no dev mode.
+- Unseal profile chosen by `unseal.mode` (`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, `shamir`, `transit`),
+  each with its own closed block in `values.schema.json`. Credentials only by workload identity or by reference to
+  an existing Secret; the chart creates no Secret at all.
+- One-time init Job: recovery (auto-unseal) or unseal (shamir) shares are PGP encrypted by OpenBao to operator
+  supplied public keys and published only as ciphertext in a ConfigMap. The root token never leaves the Job's memory
+  and is revoked after the chart's own Kubernetes auth roles are created.
+- Declarative transit keys (`ed25519`, `aes256-gcm96`, never exportable, optional auto rotation) and Kubernetes-auth
+  consumers (`sign`, `verify`, `encrypt`, `decrypt` on listed keys), reconciled on every install and upgrade.
+- `openbao-status` ConfigMap written by a CronJob; `helm test` conformance probe with a planted refused outsider.
+- NetworkPolicy admitting only peers, the chart's own jobs and the consumers' namespaces; optional raft snapshots to
+  an S3 bucket; optional KMS v2 plugin artifacts for controlled clusters.
+- `openbao-ca` ConfigMap (the issuer CA, public) published into the release namespace and every consumer namespace.
+- kind end-to-end gate (`hack/e2e.sh`, `.github/workflows/e2e.yaml`).

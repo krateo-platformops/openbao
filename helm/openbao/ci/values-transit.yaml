@@ -1,0 +1,11 @@
+# CI fixture: dummy public key blobs (format only) and placeholder digests.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+unseal:
+  mode: transit
+  transit:
+    address: https://root-bao.example.internal:8200
+    keyName: platform-unseal
+    tokenSecretRef: {name: unseal-token, key: token}
+    caSecretRef: {name: root-bao-ca, key: ca.crt}

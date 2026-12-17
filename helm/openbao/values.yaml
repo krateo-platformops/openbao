@@ -1,0 +1,223 @@
+# openbao platform chart. Every key is described in values.schema.json (closed: an unknown key is refused).
+
+# Release/object name. Empty: the release name when it contains "openbao", otherwise "<release>-openbao".
+fullnameOverride: ""
+
+# The server image. OpenBao 2.7.3, pinned by tag AND digest (manifest list of quay.io/openbao/openbao:2.7.3).
+image:
+  registry: quay.io
+  repository: openbao/openbao
+  tag: "2.7.3"
+  digest: "sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9"
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# kubectl with a shell, used by the init, status and CA publisher jobs to write ConfigMaps (the OpenBao image has
+# no kubectl; the registry.k8s.io one has no shell). Pulled through the public Docker Hub mirror; the e2e job
+# proves the image has `sh`.
+toolsImage:
+  registry: mirror.gcr.io
+  repository: alpine/k8s
+  tag: "1.36.8"
+  digest: "sha256:b8b23ddaa464e75889d71fcd8581d19bcad4d0b84d42ee7532afe2806031c034"
+  pullPolicy: IfNotPresent
+
+# Raft voters. Odd and at least 3: HA is not optional, and there is no dev mode.
+replicas: 3
+
+storage:
+  size: 10Gi
+  storageClassName: ""        # empty: the cluster default class
+  accessMode: ReadWriteOnce
+
+resources:
+  requests: {cpu: 250m, memory: 256Mi}
+  limits: {memory: 512Mi}
+
+serviceAccount:
+  # Extra annotations on the server ServiceAccount, in addition to the ones the unseal profile adds
+  # (workload identity). Never put credentials here.
+  annotations: {}
+
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+topologySpreadConstraints: []
+podAnnotations: {}
+podLabels: {}
+extraEnv: []                  # raw EnvVar list for the server container (HSM client config, proxies)
+extraVolumes: []              # raw Volume list (HSM client library, token files)
+extraVolumeMounts: []         # raw VolumeMount list for the server container
+
+antiAffinity:
+  # required: two replicas never share a node (a 3 node cluster is needed). preferred: spread when possible.
+  mode: required
+  topologyKey: kubernetes.io/hostname
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# TLS is always on: the API listener (8200) serves a cert-manager certificate, and peers join over it.
+# The raft cluster port (8201) is always mutually authenticated with certificates OpenBao generates itself.
+tls:
+  certManager:
+    issuerRef:
+      name: ""                # REQUIRED. The issuer must put the CA in the secret (ca.crt): CA, Vault or self-signed issuers do.
+      kind: ClusterIssuer
+      group: cert-manager.io
+    secretName: ""            # empty: <fullname>-tls
+    duration: 2160h
+    renewBefore: 360h
+    extraDnsNames: []
+    privateKey: {algorithm: ECDSA, size: 256}
+
+# Unseal is the only hosting-specific part. Choose ONE mode; only that mode's block is read.
+# Credentials are never created by this chart: use workload identity or a reference to a Secret you manage.
+unseal:
+  mode: shamir
+  shamir: {}
+  gcpckms:
+    project: ""
+    region: global
+    keyRing: ""
+    cryptoKey: ""
+    # GKE workload identity: the Google service account the server ServiceAccount impersonates.
+    gcpServiceAccount: ""
+    # Alternative to workload identity: a Secret key holding the credentials JSON (mounted as a file).
+    credentialsSecretRef: {name: "", key: ""}
+    plugin: {image: "", command: ""}
+  awskms:
+    region: ""
+    kmsKeyId: ""
+    endpoint: ""
+    # IRSA: the role the server ServiceAccount assumes.
+    roleArn: ""
+    # Alternative to IRSA / instance roles: a Secret holding the access key pair.
+    credentialsSecretRef: {name: "", accessKeyIdKey: AWS_ACCESS_KEY_ID, secretAccessKeyKey: AWS_SECRET_ACCESS_KEY}
+    plugin: {image: "", command: ""}
+  azurekeyvault:
+    tenantId: ""
+    vaultName: ""
+    keyName: ""
+    environment: AZUREPUBLICCLOUD
+    # Azure workload identity: the client id of the managed identity / app registration.
+    clientId: ""
+    # Alternative: a Secret key holding the client secret (AZURE_CLIENT_SECRET).
+    clientSecretRef: {name: "", key: ""}
+    plugin: {image: "", command: ""}
+  pkcs11:
+    lib: ""                   # path of the HSM client library INSIDE the image (see plugin / extraVolumes)
+    tokenLabel: ""
+    slot: ""
+    keyLabel: ""
+    pinSecretRef: {name: "", key: ""}
+    plugin: {image: "", command: ""}
+  transit:
+    address: ""               # the OTHER OpenBao that holds the unseal key
+    keyName: ""
+    mountPath: transit/
+    namespace: ""
+    tlsServerName: ""
+    tokenSecretRef: {name: "", key: ""}
+    caSecretRef: {name: "", key: ""}
+
+# First initialisation, run once by a Job. Shares are PGP encrypted to the public keys supplied here and
+# published ONLY as ciphertext in a ConfigMap; no plaintext key share or token is ever stored or logged.
+init:
+  enabled: true
+  shares: 5
+  threshold: 3
+  # One base64 encoded binary OpenPGP public key per share (gpg --export <id> | base64 -w0). Exactly `shares` keys.
+  pgpPublicKeys: []
+  waitTimeoutSeconds: 600
+
+transit:
+  keys: []
+  # - name: audit-checkpoint
+  #   type: ed25519                 # ed25519 signs, aes256-gcm96 encrypts
+  #   exportable: false             # the only accepted value: keys never leave OpenBao
+  #   rotationPeriod: 720h          # auto rotation; "0" disables
+
+consumers: []
+# - name: audit-checkpoint-signer
+#   serviceAccount: audit-signer
+#   namespace: krateo-system
+#   policy: {operations: [sign], keys: [audit-checkpoint]}
+
+auth:
+  kubernetes:
+    tokenTtl: 15m
+    audience: ""
+
+reconcile:
+  # A CronJob that reconciles again: it applies keys and consumers after a human unsealed and bootstrapped a
+  # shamir cluster, repairs drift, and does nothing while the cluster is sealed.
+  periodic: true
+  schedule: "*/10 * * * *"
+  prune: true                 # delete consumer roles/policies that are no longer declared (never keys)
+  waitTimeoutSeconds: 600
+  backoffLimit: 3
+
+status:
+  enabled: true
+  schedule: "*/5 * * * *"
+  configMapName: openbao-status
+
+# helm test: sign + verify through a probe key with a probe consumer, plus a refused outsider.
+conformanceProbe:
+  enabled: true
+  keyName: conformance-probe
+
+# The CA bundle consumers need to trust OpenBao. A Job copies the issuer's ca.crt (public) into a ConfigMap of this
+# name in the release namespace and in every consumer namespace; consumers mount it. Namespaces must exist.
+ca:
+  configMapName: openbao-ca
+
+networkPolicy:
+  enabled: true
+  # Besides the peers, this chart's own jobs and the namespaces of `consumers`, admit these clients on 8200.
+  extraIngress: []
+  # - namespace: krateo-system
+  # - cidr: 10.0.0.0/24
+
+rbac:
+  # system:auth-delegator for the server ServiceAccount, needed by the Kubernetes auth method.
+  authDelegator: true
+
+# Raft snapshots to an S3 compatible bucket (off by default). Uses the upstream OpenBao snapshot agent image.
+backup:
+  enabled: false
+  schedule: "17 */6 * * *"
+  image: {repository: ghcr.io/openbao/openbao-snapshot-agent, tag: 0.4.5, pullPolicy: IfNotPresent}
+  serviceAccountAnnotations: {}   # IRSA role for the bucket
+  s3:
+    host: ""
+    bucket: ""
+    uri: ""
+    expireDays: 14
+    # Existing Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Empty: workload identity.
+    credentialsSecretName: ""
+
+# Optional Kubernetes KMS v2 plugin artifacts for apiserver Secret encryption on CONTROLLED clusters only (the operator
+# configures the apiserver). Unavailable on GKE/EKS/AKS control planes. The plugin is a Vault-targeted third-party
+# project: OpenBao compatibility is UNVERIFIED and it is NOT part of this chart's conformance claim. See docs/design.md.
+kmsPlugin:
+  enabled: false
+  transitKey: kms-apiserver
+  rotationPeriod: 720h
+  openbaoAddress: ""          # https address of the OpenBao the apiserver will call; keep it OUTSIDE the cluster it protects
+  image: {registry: ghcr.io, repository: falcosuessgott/vault-kubernetes-kms, tag: v1.4.0}
+  socketDir: /opt/openbao-kms
+  # Static pods cannot reference Secrets, so the secret-free default is certificate auth with the kubelet client
+  # certificate: the cert role (in OpenBao's cert auth method) and the node paths below are set up by the operator.
+  certRole: kms-apiserver
+  kubeletPem: /var/lib/kubelet/pki/kubelet-client-current.pem
+  caCertPath: /opt/openbao-kms/certs/ca.crt     # OpenBao's CA, a file on the control-plane node
+  # The DaemonSet variant authenticates with AppRole instead: role id and secret id in an existing Secret.
+  approle: {mount: approle, secretName: "", roleIdKey: role-id, secretIdKey: secret-id}
+  daemonSet:
+    enabled: false
+    nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+    tolerations:
+      - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}

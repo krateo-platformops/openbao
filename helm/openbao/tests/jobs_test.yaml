@@ -1,0 +1,132 @@
+suite: init, reconcile, status, backup and conformance probe
+release: {name: openbao, namespace: krateo-system}
+values: [../ci/values-gcpckms.yaml]
+tests:
+  - it: init is a post-install and post-upgrade hook that runs before the reconciler
+    template: templates/init-job.yaml
+    asserts:
+      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "post-install,post-upgrade"}
+      - equal: {path: 'metadata.annotations["helm.sh/hook-weight"]', value: "0"}
+  - it: reconcile runs after init
+    template: templates/reconcile-job.yaml
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - equal: {path: 'metadata.annotations["helm.sh/hook-weight"]', value: "10"}
+      - equal: {path: spec.template.spec.serviceAccountName, value: openbao-reconciler}
+  - it: init mounts only public keys and the CA, and publishes through a memory backed volume
+    template: templates/init-job.yaml
+    asserts:
+      - contains: {path: spec.template.spec.volumes, content: {name: pgp, configMap: {name: openbao-pgp}}}
+      - contains: {path: spec.template.spec.volumes, content: {name: out, emptyDir: {medium: Memory}}}
+      - equal: {path: 'spec.template.spec.volumes[3].secret.items', value: [{key: ca.crt, path: ca.crt}]}
+  - it: init is absent when disabled
+    template: templates/init-job.yaml
+    set: {init.enabled: false}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: status is a CronJob that writes the openbao-status ConfigMap
+    template: templates/status-cronjob.yaml
+    asserts:
+      - isKind: {of: CronJob}
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: CM_NAME, value: openbao-status}}
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env[2].value', value: disabled}
+  - it: status reports the KMS plugin as unmanaged for static pods and observable for the DaemonSet
+    template: templates/status-cronjob.yaml
+    values: [../ci/values-full.yaml]
+    asserts:
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env[2].value', value: daemonset}
+  - it: the status job can only update its own ConfigMap
+    template: templates/rbac.yaml
+    documentIndex: 5
+    asserts:
+      - equal: {path: 'rules[1].resourceNames', value: [openbao-status]}
+  - it: the conformance probe has a consumer pod and an outsider pod with different ServiceAccounts
+    template: templates/tests/conformance.yaml
+    asserts:
+      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: test}
+        documentIndex: 0
+      - equal: {path: spec.serviceAccountName, value: openbao-conformance-consumer}
+        documentIndex: 0
+      - equal: {path: spec.serviceAccountName, value: openbao-conformance-outsider}
+        documentIndex: 1
+      - contains: {path: 'spec.containers[0].env', content: {name: ROLE_KIND, value: outsider}}
+        documentIndex: 1
+      - contains: {path: 'spec.containers[0].env', content: {name: KEY, value: conformance-probe}}
+        documentIndex: 0
+  - it: no probe pods when the probe is off
+    template: templates/tests/conformance.yaml
+    set: {conformanceProbe.enabled: false}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: backup is off by default
+    template: templates/backup-cronjob.yaml
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: backup uses the upstream snapshot agent with credentials by reference
+    template: templates/backup-cronjob.yaml
+    values: [../ci/values-full.yaml]
+    set: {backup.s3.credentialsSecretName: bucket-creds}
+    documentIndex: 1
+    asserts:
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.containers[0].image', value: "ghcr.io/openbao/openbao-snapshot-agent:0.4.5"}
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: bucket-creds, key: AWS_ACCESS_KEY_ID}}}}
+  - it: the KMS plugin artifacts are absent by default
+    template: templates/kms-plugin.yaml
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: the KMS plugin ConfigMap carries a KMS v2 EncryptionConfiguration and a secret-free static pod
+    template: templates/kms-plugin.yaml
+    values: [../ci/values-full.yaml]
+    documentIndex: 0
+    asserts:
+      - matchRegex: {path: 'data["encryption-config.yaml"]', pattern: 'apiVersion: v2'}
+      - matchRegex: {path: 'data["encryption-config.yaml"]', pattern: 'endpoint: unix:///opt/openbao-kms/kms.socket'}
+      - matchRegex: {path: 'data["kms-plugin-static-pod.yaml"]', pattern: '-auth-method=cert'}
+      - notMatchRegex: {path: 'data["kms-plugin-static-pod.yaml"]', pattern: 'secretKeyRef|token'}
+  - it: the CA is published to the release namespace and to every consumer namespace, deduplicated and sorted
+    template: templates/ca-job.yaml
+    values: [../ci/values-full.yaml]
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - isKind: {of: Job}
+      - equal: {path: 'spec.template.spec.containers[0].env[1].value', value: "apps krateo-system"}
+      - equal: {path: 'spec.template.spec.containers[0].env[0].value', value: openbao-ca}
+  - it: each target namespace gets a Role that can only create ConfigMaps and change the named CA ConfigMap
+    template: templates/ca-job.yaml
+    values: [../ci/values-full.yaml]
+    documentSelector: {path: 'rules[1].resourceNames[0]', value: openbao-ca, matchMany: true}
+    asserts:
+      - isKind: {of: Role}
+      - equal: {path: 'rules[1].resourceNames', value: [openbao-ca]}
+      - equal: {path: 'rules[1].verbs', value: [get, patch, update]}
+  - it: the CA publisher mounts only ca.crt of the TLS secret
+    template: templates/ca-job.yaml
+    documentSelector: {path: kind, value: Job}
+    asserts:
+      - equal: {path: 'spec.template.spec.volumes[1].secret.items', value: [{key: ca.crt, path: ca.crt}]}
+  - it: a custom CA ConfigMap name flows through
+    template: templates/ca-job.yaml
+    documentSelector: {path: kind, value: Job}
+    set: {ca.configMapName: my-ca}
+    asserts:
+      - equal: {path: 'spec.template.spec.containers[0].env[0].value', value: my-ca}
+  - it: the KMS plugin ConfigMap says it is unverified and outside the conformance claim
+    template: templates/kms-plugin.yaml
+    values: [../ci/values-full.yaml]
+    documentIndex: 0
+    asserts:
+      - matchRegex: {path: 'metadata.annotations["openbao.krateo.io/support"]', pattern: 'compatibility unverified; not part of the conformance claim'}
+  - it: a periodic reconcile CronJob exists so a shamir cluster is reconciled after the humans unseal it
+    template: templates/reconcile-job.yaml
+    documentSelector: {path: kind, value: CronJob}
+    asserts:
+      - equal: {path: metadata.name, value: openbao-reconcile}
+      - equal: {path: spec.concurrencyPolicy, value: Forbid}
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.serviceAccountName', value: openbao-reconciler}
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env[1].value', value: "60"}
+  - it: the periodic reconcile can be switched off
+    template: templates/reconcile-job.yaml
+    set: {reconcile.periodic: false}
+    asserts:
+      - hasDocuments: {count: 1}
+      - isKind: {of: Job}

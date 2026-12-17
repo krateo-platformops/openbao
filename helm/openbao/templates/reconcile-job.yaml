@@ -1,0 +1,85 @@
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{/* The reconcile pod, shared by the install/upgrade hook Job and the periodic CronJob. $wait: seconds to wait for the API. */}}
+{{- define "openbao.reconcilePod" -}}
+{{- $root := index . 0 -}}{{- $wait := index . 1 -}}{{- $fn := include "openbao.fullname" $root -}}
+metadata:
+  labels:
+    {{- include "openbao.clientLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: reconcile
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "openbao.sa" (list $root "reconciler") }}
+  {{- include "openbao.imagePullSecrets" $root | nindent 2 }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 100
+    runAsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: reconcile
+      image: {{ include "openbao.image" $root | quote }}
+      imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+      command: [sh, /scripts/reconcile.sh]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      env:
+        - {name: BAO_ADDR, value: {{ include "openbao.activeAddr" $root | quote }}}
+        - {name: WAIT, value: {{ $wait | quote }}}
+        - {name: PRUNE, value: {{ $root.Values.reconcile.prune | quote }}}
+        - {name: UNSEAL_MODE, value: {{ $root.Values.unseal.mode | quote }}}
+        - {name: TOKEN_TTL, value: {{ $root.Values.auth.kubernetes.tokenTtl | quote }}}
+        - {name: K8S_AUDIENCE, value: {{ $root.Values.auth.kubernetes.audience | quote }}}
+        - {name: HOME, value: /tmp}
+      volumeMounts:
+        - {name: scripts, mountPath: /scripts, readOnly: true}
+        - {name: ops, mountPath: /ops, readOnly: true}
+        - {name: tls, mountPath: /openbao/tls, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
+    - {name: ops, configMap: {name: {{ $fn }}-ops}}
+    - name: tls
+      secret:
+        secretName: {{ include "openbao.tlsSecret" $root }}
+        items: [{key: ca.crt, path: ca.crt}]
+    - {name: tmp, emptyDir: {}}
+{{- end -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-reconcile-hook
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.reconcile.backoffLimit }}
+  activeDeadlineSeconds: {{ add (int .Values.reconcile.waitTimeoutSeconds) 300 }}
+  template: {{- include "openbao.reconcilePod" (list . .Values.reconcile.waitTimeoutSeconds) | nindent 4 }}
+{{- if .Values.reconcile.periodic }}
+---
+# Reconciles again on a schedule. This is what applies keys and consumers after a human has unsealed and
+# bootstrapped a shamir cluster, with no further manual step; while the cluster is sealed or not bootstrapped
+# it exits 0 without doing anything. It also repairs drift (a deleted role, a rotated key setting).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fn }}-reconcile
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.reconcile.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 300
+      template: {{- include "openbao.reconcilePod" (list . 60) | nindent 8 }}
+{{- end }}

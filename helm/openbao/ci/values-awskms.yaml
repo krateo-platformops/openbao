@@ -1,0 +1,11 @@
+# CI fixture: dummy public key blobs (format only) and placeholder digests.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+unseal:
+  mode: awskms
+  awskms:
+    region: eu-central-1
+    kmsKeyId: 11111111-2222-3333-4444-555555555555
+    roleArn: arn:aws:iam::123456789012:role/openbao-unseal
+    plugin: {image: "ghcr.io/openbao/openbao-plugin-kms-aws:v0.1.1@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
