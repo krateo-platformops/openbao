@@ -151,6 +151,10 @@ auth:
     audience: ""
 
 reconcile:
+  # A CronJob that reconciles again: it applies keys and consumers after a human unsealed and bootstrapped a
+  # shamir cluster, repairs drift, and does nothing while the cluster is sealed.
+  periodic: true
+  schedule: "*/10 * * * *"
   prune: true                 # delete consumer roles/policies that are no longer declared (never keys)
   waitTimeoutSeconds: 600
   backoffLimit: 3

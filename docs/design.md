@@ -133,9 +133,9 @@ Shamir shares are PGP ciphertext and nothing in the cluster can decrypt them, so
    done
    bao token revoke -self
    ```
-4. `helm upgrade` (or any re-run of the reconcile Job) now applies keys and consumers.
+4. Nothing else is needed: the periodic reconcile CronJob (`reconcile.schedule`, every 10 minutes by default) now finds the cluster unsealed and bootstrapped and applies the keys and consumers. To apply at once, `kubectl create job --from=cronjob/<release>-reconcile`.
 
-Until step 3 is done the reconcile Job reports that the cluster is sealed or not bootstrapped and exits successfully,
+Until step 3 is done the reconcile Jobs report that the cluster is sealed or not bootstrapped and exits successfully,
 so a Shamir install is never reported failed because a human has not acted yet. After every node restart the cluster is
 sealed again until the shares are re-entered.
 

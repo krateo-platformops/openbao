@@ -708,6 +708,13 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 6
+        },
+        "periodic": {
+          "type": "boolean"
+        },
+        "schedule": {
+          "type": "string",
+          "minLength": 9
         }
       }
     },

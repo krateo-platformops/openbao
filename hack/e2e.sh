@@ -157,8 +157,16 @@ for p in reconciler status snapshot; do
     "bound_service_account_namespaces=$NS_A" "token_policies=$p" token_ttl=15m token_max_ttl=30m
 done
 
-log "A: reconcile (helm upgrade re-runs the hooks)"
-helm upgrade openbao "$CHART" -n "$NS_A" -f "$WORK/values-a.yaml" --wait --timeout 10m
+log "A: the periodic reconcile CronJob applies keys and consumers after the unseal (no helm upgrade, no other manual step)"
+bao_a read transit/keys/audit-checkpoint >/dev/null 2>&1 && fail "A: the key existed before any reconcile ran"
+kubectl delete job e2e-reconcile -n "$NS_A" --ignore-not-found
+kubectl create job e2e-reconcile --from=cronjob/openbao-reconcile -n "$NS_A"
+kubectl wait --for=condition=complete job/e2e-reconcile -n "$NS_A" --timeout=300s
+[ "$(bao_a read -field=type transit/keys/audit-checkpoint)" = ed25519 ] || fail "A: transit key audit-checkpoint was not created"
+[ "$(bao_a read -field=exportable transit/keys/audit-checkpoint)" = false ] || fail "A: key is exportable"
+bao_a policy read consumer-audit-checkpoint-signer | grep -q 'transit/sign/audit-checkpoint' || fail "A: consumer policy missing"
+bao_a read auth/kubernetes/role/consumer-audit-checkpoint-signer >/dev/null || fail "A: consumer role missing"
+log "A: key, policy and role exist after the unseal, created by the periodic reconcile"
 
 log "A: helm test (consumer sign/verify/tamper/refusals, outsider refused)"
 helm test openbao -n "$NS_A" --timeout 5m --logs | tee "$WORK/helm-test-a.log"
