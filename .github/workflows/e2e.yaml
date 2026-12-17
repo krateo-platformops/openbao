@@ -22,7 +22,7 @@ jobs:
         with:
           version: v3.19.0
       - name: Create a 3-worker kind cluster
-        uses: helm/kind-action@0b5c88445f37b7e12a2ce1ecca7805b9046a74db # v1
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
         with:
           config: hack/kind-config.yaml
       - name: End-to-end
