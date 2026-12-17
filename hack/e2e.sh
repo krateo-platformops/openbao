@@ -50,8 +50,11 @@ all_unsealed() { for i in 0 1 2; do unsealed "$1" "openbao-$i" || return 1; done
 # ---------------------------------------------------------------- throwaway PGP keys
 log "generating 5 throwaway PGP keys"
 for i in 1 2 3 4 5; do
+  # an RSA key with usage "default" has no encryption subkey; OpenBao needs one to encrypt a share to it
   gpg --batch --quiet --pinentry-mode loopback --passphrase '' \
-      --quick-generate-key "e2e-$i <e2e-$i@example.invalid>" rsa2048 default never
+      --quick-generate-key "e2e-$i <e2e-$i@example.invalid>" rsa2048 sign,cert never
+  fpr=$(gpg --batch --list-keys --with-colons "e2e-$i@example.invalid" | awk -F: '/^fpr/ {print $10; exit}')
+  gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-add-key "$fpr" rsa2048 encr never
 done
 PGP_YAML=""
 for i in 1 2 3 4 5; do
