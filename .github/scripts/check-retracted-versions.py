@@ -138,7 +138,9 @@ def main():
         return 1 if self_test(published) else 0
     path = pathlib.Path(sys.argv[sys.argv.index("--file") + 1]) if "--file" in sys.argv else ROOT / "retracted-versions.yaml"
     tags = None if "--no-tags" in sys.argv else git_tags()
-    if tags is not None and not tags:
+    listed = (yaml.safe_load(path.read_text()) or {}).get("retracted") or []
+    # a repo that has never released has no tags and nothing to verify; a listed version needs the tags
+    if tags is not None and not tags and listed:
         print("FAIL  no git tags: fetch them (actions/checkout fetch-depth: 0), or listed versions cannot be verified")
         return 1
     errs = check_doc(yaml.safe_load(path.read_text()), published, tags) + check_annotations(published)
