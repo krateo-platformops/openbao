@@ -40,8 +40,14 @@ else
 fi
 
 # Split the output: the plaintext root token (auto-unseal only) stays in memory; everything else is ciphertext.
-root=$(printf '%s' "$out" | sed -n 's/.*"root_token": *"\([^"]*\)".*/\1/p')
-printf '%s\n' "$out" | sed 's/"root_token": *"[^"]*"/"root_token": "<held in memory only and revoked>"/' > /out/init-output.json
+if [ "$UNSEAL_MODE" = shamir ]; then
+  # every field, root_token included, is already PGP ciphertext: publish it as it is
+  printf '%s\n' "$out" > /out/init-output.json
+  root=""
+else
+  root=$(printf '%s' "$out" | sed -n 's/.*"root_token": *"\([^"]*\)".*/\1/p')
+  printf '%s\n' "$out" | sed 's/"root_token": *"[^"]*"/"root_token": "<held in memory only and revoked>"/' > /out/init-output.json
+fi
 unset out
 [ -s /out/init-output.json ] || { log "no init output"; exit 1; }
 log "init output written (ciphertext only); waiting for the publisher"
