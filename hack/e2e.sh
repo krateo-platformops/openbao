@@ -29,7 +29,7 @@ diag() {
     for j in init ca reconcile; do echo "-- $ns job/openbao-$j"; kubectl logs -n "$ns" "job/openbao-$j" --all-containers --tail=60 2>&1; done
     for i in 0 1 2; do
       echo "-- $ns openbao-$i status"
-      kubectl exec -n "$ns" "openbao-$i" -c openbao -- bao status -format=json 2>&1 \
+      kubectl exec -n "$ns" "openbao-$i" -c openbao -- bao status -format=json 2>/dev/null \
         | jq -c '{initialized,sealed,t,progress:.progress,n,storage_type,ha_mode}' 2>&1 || true
       echo "-- $ns openbao-$i log"
       kubectl logs -n "$ns" "openbao-$i" -c openbao --tail=40 2>&1
@@ -174,14 +174,14 @@ log "A: step 1: unseal the first pod (the one the init Job initialised) with 3 s
 retry 180 api_up "$NS_A" openbao-0 || fail "A: openbao-0 API never answered"
 unseal_pod "$NS_A" openbao-0 "${SHARES_A[@]:0:3}" || fail "A: openbao-0 did not unseal with 3 shares"
 retry 120 unsealed "$NS_A" openbao-0 || fail "A: openbao-0 not unsealed"
-log "A: step 2: with the leader unsealed the followers must join by themselves (retry_join); no human action"
+log "A: step 2: with the leader unsealed, supply the shares to each follower (its retry_join is waiting for them)"
 for i in 1 2; do
-  retry 180 initialized "$NS_A" "openbao-$i" || fail "A: openbao-$i did not join the cluster after the leader was unsealed"
-  log "A: openbao-$i joined (initialised, still sealed)"
+  # a bounded wait on a real condition: the follower accepts shares once it has reached the unsealed leader
+  retry 180 unseal_pod "$NS_A" "openbao-$i" "${SHARES_A[@]:0:3}" || fail "A: openbao-$i did not join and unseal with 3 shares after the leader was unsealed"
+  retry 120 unsealed "$NS_A" "openbao-$i" || fail "A: openbao-$i is not unsealed"
 done
-log "A: step 3: unseal each follower with 3 shares"
-for i in 1 2; do
-  unseal_pod "$NS_A" "openbao-$i" "${SHARES_A[@]:0:3}" || fail "A: openbao-$i did not unseal with 3 shares"
+for i in 0 1 2; do
+  log "A: openbao-$i $(bao_in "$NS_A" "openbao-$i" bao status -format=json 2>/dev/null | jq -c '{initialized,sealed}')"
 done
 log "A: bootstrap from docs/design.md (root token only inside this script)"
 bao_a() { bao_in "$NS_A" openbao-0 env "BAO_TOKEN=$ROOT_A" bao "$@"; }

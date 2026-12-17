@@ -117,9 +117,12 @@ changelog says so and gives the `bao policy write` command; the reconciler canno
 Shamir shares are PGP ciphertext and nothing in the cluster can decrypt them, so a human completes the bootstrap:
 
 1. `kubectl get cm <release>-init-output -o jsonpath='{.data.init-output\.json}'`; each holder decrypts their own
-   entry of `unseal_keys_b64` (`base64 -d | gpg --decrypt | base64`).
-2. At least `threshold` holders run `bao operator unseal` against **each** pod (pod 0 first; pods 1 and 2 join through
-   `retry_join` and each must be unsealed too).
+   entry of `unseal_keys_b64` (`base64 -d | gpg --decrypt`); the plaintext is the hex share and is passed to
+   `bao operator unseal` as it is, with no further encoding (verified by the e2e gate).
+2. At least `threshold` holders run `bao operator unseal` against **each** pod, the first pod (the one init ran on)
+   first. A follower cannot join while the leader is sealed (it logs `Vault is sealed` and retries); once the leader
+   is unsealed, the follower's `retry_join` is waiting for unseal keys, and supplying the shares to the follower
+   completes its join and unseals it in one step. The e2e gate drives exactly this order.
 3. The holder of the first key decrypts the root token (`root_token`), runs `bao login`, then creates the same objects the
    auto-unseal Job creates, using the policies already rendered in the `<release>-ops` ConfigMap:
    ```sh
