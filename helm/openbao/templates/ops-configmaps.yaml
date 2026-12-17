@@ -11,7 +11,7 @@ metadata:
   namespace: {{ $ns }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
 data:
-  {{- range $f := list "common.sh" "init.sh" "publish.sh" "reconcile.sh" "status.sh" "publish-status.sh" "conformance.sh" }}
+  {{- range $f := list "common.sh" "init.sh" "publish.sh" "reconcile.sh" "status.sh" "ca.sh" "publish-status.sh" "conformance.sh" }}
   {{ $f }}: |
     {{- $.Files.Get (printf "files/%s" $f) | nindent 4 }}
   {{- end }}

@@ -148,3 +148,10 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 app.kubernetes.io/name: openbao
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
+
+{{/* Namespaces that get the CA ConfigMap: the release namespace and every consumer namespace (deduplicated). */}}
+{{- define "openbao.caNamespaces" -}}
+{{- $n := dict .Release.Namespace true -}}
+{{- range fromJsonArray (include "openbao.allConsumers" .) -}}{{- if .ns -}}{{- $_ := set $n .ns true -}}{{- end -}}{{- end -}}
+{{- keys $n | sortAlpha | toJson -}}
+{{- end -}}

@@ -15,7 +15,7 @@ What it gives you:
 - the transit engine and Kubernetes auth, declaratively: `transit.keys[]` and `consumers[]`, reconciled on every
   upgrade by a Job that logs in with its own ServiceAccount and revokes its token when done;
 - a status ConfigMap, a `helm test` conformance probe (sign + verify round trip, and a refused outsider), a
-  NetworkPolicy, optional raft snapshots to S3, optional KMS v2 plugin artifacts for controlled clusters.
+  NetworkPolicy, optional raft snapshots to S3, optional KMS v2 plugin artifacts for controlled clusters (third-party, Vault-targeted, OpenBao compatibility unverified, not part of the conformance claim).
 
 Read [docs/design.md](docs/design.md) for the threat model, the unseal profiles, exactly where every secret lives,
 upgrades and backup.
@@ -55,6 +55,7 @@ gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 
 ```sh
 helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1
+hack/e2e.sh         # kind end-to-end (CI: .github/workflows/e2e.yaml); needs docker/kind, run by CI
 hack/test.sh        # lint + render every unseal mode + no-key-material grep + helm-unittest; no cluster needed
 ```
 

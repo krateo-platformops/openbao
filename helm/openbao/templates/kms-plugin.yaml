@@ -12,6 +12,8 @@ metadata:
   name: {{ $fn }}-kms-plugin
   namespace: {{ $ns }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    openbao.krateo.io/support: "Vault-targeted third-party plugin; OpenBao compatibility unverified; not part of the conformance claim"
 data:
   encryption-config.yaml: |
     apiVersion: apiserver.config.k8s.io/v1

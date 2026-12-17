@@ -33,5 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: shellcheck the job scripts
-        run: shellcheck -s sh -S warning helm/openbao/files/*.sh hack/*.sh
+      - name: shellcheck the job scripts and the test scripts
+        run: |
+          shellcheck -s sh -S warning helm/openbao/files/*.sh hack/stamp.sh
+          shellcheck -s bash -S warning hack/test.sh hack/e2e.sh

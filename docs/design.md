@@ -156,8 +156,22 @@ Example (see `examples/audit-checkpoint-signer.yaml`): an audit checkpoint signe
 `audit-checkpoint`. Its verifier would be a second consumer with `verify` on the same key.
 
 Consumers authenticate with their ServiceAccount token at `auth/kubernetes/login` role `consumer-<name>` over
-`https://<release>-active.<namespace>.svc:8200`, and need the issuer's CA (`ca.crt` of the TLS secret; distribute it with
-your trust distribution of choice, for example trust-manager).
+`https://<release>-active.<namespace>.svc:8200`, and need the issuer's CA.
+
+### CA distribution
+
+No trust-manager is assumed. The hook Job `<release>-ca` (after init, before the reconciler) copies the issuer's `ca.crt` (public)
+from the TLS secret into a ConfigMap named `openbao-ca` (`ca.configMapName`) in the release namespace and in **every
+consumer namespace listed in `consumers[]`** (the namespaces must already exist). For each target namespace the chart renders a
+Role that can only create ConfigMaps there and change the one named ConfigMap; the Job reads the CA from a volume of the TLS secret
+limited to the `ca.crt` item and has no Secret permission. Consumers mount it:
+
+```yaml
+volumes: [{name: openbao-ca, configMap: {name: openbao-ca}}]
+# container: volumeMounts: [{name: openbao-ca, mountPath: /etc/openbao-ca}]   env: BAO_CACERT=/etc/openbao-ca/ca.crt
+```
+
+The Job runs on install and upgrade only, so after a CA rotation run `helm upgrade` (or re-create the Job) to republish.
 
 ## Status
 
@@ -186,6 +200,10 @@ The CronJob `<release>-status` (every 5 minutes by default) writes the ConfigMap
 The probe key (`conformance-probe`, ed25519) and consumer exist only while `conformanceProbe.enabled` is true.
 
 ## KMS plugin for apiserver Secret encryption (optional, controlled clusters only)
+
+> **Vault-targeted third-party plugin; OpenBao compatibility unverified. This feature is NOT part of the conformance
+> claim of this chart until it has been verified against OpenBao.** The e2e gate does not exercise it and the
+> conformance probe does not cover it. What the chart renders for it is documentation-grade artifacts, off by default.
 
 `kmsPlugin.enabled` (default `false`) renders, in ConfigMap `<release>-kms-plugin`, an `EncryptionConfiguration`
 (`kms` provider `apiVersion: v2`, unix socket endpoint) and a static pod manifest for the plugin, creates the transit key
@@ -238,10 +256,16 @@ seal key, so back the seal key up by the provider's means too. Test a restore be
 - Cert-manager rotates the API certificate; the listener reloads it without a restart (`tls_auto_reload`).
 - `replicas` can grow in odd steps (3, 5, 7); shrinking needs `bao operator raft remove-peer` first.
 
-## Not yet exercised on a cluster
+## The e2e gate
 
-This repository has been linted, rendered for every unseal mode and unit-tested; the Jobs' shell scripts pass
-shellcheck. They have **not** been run against a live OpenBao. Before the first production use, run an install on a
-disposable cluster and `helm test`. Items that rest on documentation rather than on observation: the PGP key file format
-accepted by `-pgp-keys` (base64 binary key), the plugin image names of `openbao-plugins`, the `alpine/kubectl` image having a
-shell, and the KMS plugin's compatibility with OpenBao.
+`hack/e2e.sh` (run by `.github/workflows/e2e.yaml` on a 3-worker kind cluster) is the real gate. It generates throwaway
+PGP keys, then: (A) installs the `shamir` mode, decrypts the shares in-test, unseals, runs the documented bootstrap, reconciles and
+runs `helm test`; (B) installs a second release in `transit` mode sealed by A's transit engine, deletes all three pods and requires
+them to return unsealed with no human, runs `helm test` and checks `openbao-status`; (C) scans every Secret of both namespaces for
+shares and tokens, proving the detector on a planted Secret first; (D) checks the init-output ConfigMaps hold only PGP ciphertext
+that opens only with the test private keys; (E) checks the CA ConfigMap in the consumer namespace. It is what settles the PGP file
+format accepted by `-pgp-keys` and that the kubectl image has a shell.
+
+Until that gate has run green once, treat the chart as unproven on a cluster. Still outside it: the cloud seals
+(`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, which need real KMS/HSM access and the `openbao-plugins` images), backup to S3, and the
+KMS plugin.

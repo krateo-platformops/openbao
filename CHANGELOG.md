@@ -18,3 +18,5 @@
 - `openbao-status` ConfigMap written by a CronJob; `helm test` conformance probe with a planted refused outsider.
 - NetworkPolicy admitting only peers, the chart's own jobs and the consumers' namespaces; optional raft snapshots to
   an S3 bucket; optional KMS v2 plugin artifacts for controlled clusters.
+- `openbao-ca` ConfigMap (the issuer CA, public) published into the release namespace and every consumer namespace.
+- kind end-to-end gate (`hack/e2e.sh`, `.github/workflows/e2e.yaml`).

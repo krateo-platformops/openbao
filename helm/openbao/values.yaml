@@ -12,13 +12,14 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
-# kubectl with a shell, used only by the init and status jobs to publish a ConfigMap (the OpenBao image has no
-# kubectl; the registry.k8s.io one has no shell). Pulled through the public Docker Hub mirror.
+# kubectl with a shell, used by the init, status and CA publisher jobs to write ConfigMaps (the OpenBao image has
+# no kubectl; the registry.k8s.io one has no shell). Pulled through the public Docker Hub mirror; the e2e job
+# proves the image has `sh`.
 toolsImage:
   registry: mirror.gcr.io
-  repository: alpine/kubectl
-  tag: "1.37.4"
-  digest: "sha256:136244cac5bf940974aaf48ff41e9a97337d1c48414609a0bdabad914f483fba"
+  repository: alpine/k8s
+  tag: "1.36.8"
+  digest: "sha256:b8b23ddaa464e75889d71fcd8581d19bcad4d0b84d42ee7532afe2806031c034"
   pullPolicy: IfNotPresent
 
 # Raft voters. Odd and at least 3: HA is not optional, and there is no dev mode.
@@ -164,6 +165,11 @@ conformanceProbe:
   enabled: true
   keyName: conformance-probe
 
+# The CA bundle consumers need to trust OpenBao. A Job copies the issuer's ca.crt (public) into a ConfigMap of this
+# name in the release namespace and in every consumer namespace; consumers mount it. Namespaces must exist.
+ca:
+  configMapName: openbao-ca
+
 networkPolicy:
   enabled: true
   # Besides the peers, this chart's own jobs and the namespaces of `consumers`, admit these clients on 8200.
@@ -189,8 +195,9 @@ backup:
     # Existing Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Empty: workload identity.
     credentialsSecretName: ""
 
-# Optional Kubernetes KMS v2 plugin for apiserver Secret encryption on CONTROLLED clusters only (the operator
-# configures the apiserver). Unavailable on GKE/EKS/AKS control planes. See docs/design.md.
+# Optional Kubernetes KMS v2 plugin artifacts for apiserver Secret encryption on CONTROLLED clusters only (the operator
+# configures the apiserver). Unavailable on GKE/EKS/AKS control planes. The plugin is a Vault-targeted third-party
+# project: OpenBao compatibility is UNVERIFIED and it is NOT part of this chart's conformance claim. See docs/design.md.
 kmsPlugin:
   enabled: false
   transitKey: kms-apiserver
