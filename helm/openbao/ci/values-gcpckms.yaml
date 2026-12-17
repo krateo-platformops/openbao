@@ -1,0 +1,13 @@
+# CI fixture: dummy public key blobs (format only) and placeholder digests.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+unseal:
+  mode: gcpckms
+  gcpckms:
+    project: example-project
+    region: europe-west3
+    keyRing: openbao
+    cryptoKey: unseal
+    gcpServiceAccount: openbao-unseal@example-project.iam.gserviceaccount.com
+    plugin: {image: "ghcr.io/openbao/openbao-plugin-kms-gcp:v0.1.1@sha256:0000000000000000000000000000000000000000000000000000000000000000"}

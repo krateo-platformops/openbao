@@ -1,0 +1,111 @@
+{{- if .Values.kmsPlugin.enabled }}
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $k := .Values.kmsPlugin -}}
+{{- $img := printf "%s/%s:%s" $k.image.registry $k.image.repository $k.image.tag -}}
+{{- $sock := printf "%s/kms.socket" $k.socketDir -}}
+# Artifacts for Kubernetes KMS v2 encryption of Secrets at rest (apiserver -> plugin -> OpenBao transit).
+# Meaningful only where YOU configure the kube-apiserver. Nothing here changes a control plane by itself.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-kms-plugin
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+data:
+  encryption-config.yaml: |
+    apiVersion: apiserver.config.k8s.io/v1
+    kind: EncryptionConfiguration
+    resources:
+      - resources: [secrets]
+        providers:
+          - kms:
+              apiVersion: v2
+              name: openbao
+              endpoint: unix://{{ $sock }}
+              timeout: 3s
+          # keep identity LAST so existing plaintext Secrets stay readable until they are rewritten
+          - identity: {}
+  # Static pod manifest for every control-plane node (/etc/kubernetes/manifests). No Secret is referenced:
+  # authentication is the kubelet's client certificate against OpenBao's cert auth method.
+  kms-plugin-static-pod.yaml: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: openbao-kms-plugin
+      namespace: kube-system
+    spec:
+      priorityClassName: system-node-critical
+      hostNetwork: true
+      containers:
+        - name: openbao-kms-plugin
+          image: {{ $img }}
+          command:
+            - /vault-kubernetes-kms
+            - -vault-address={{ $k.openbaoAddress }}
+            - -vault-ca-cert={{ $k.caCertPath }}
+            - -transit-key={{ $k.transitKey }}
+            - -auth-method=cert
+            - -cert-role={{ $k.certRole }}
+            - -cert-pem={{ $k.kubeletPem }}
+            - -socket=unix://{{ $sock }}
+          volumeMounts:
+            - {name: kms, mountPath: {{ $k.socketDir }}}
+            - {name: kubelet-pki, mountPath: /var/lib/kubelet/pki, readOnly: true}
+          livenessProbe: {httpGet: {path: /health, port: 8080}}
+          readinessProbe: {httpGet: {path: /live, port: 8080}}
+      volumes:
+        - name: kms
+          hostPath: {path: {{ $k.socketDir }}, type: DirectoryOrCreate}
+        - name: kubelet-pki
+          hostPath: {path: /var/lib/kubelet/pki, type: Directory}
+{{- if $k.daemonSet.enabled }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $fn }}-kms-plugin
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: openbao, app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: kms-plugin}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: openbao, app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: kms-plugin}
+    spec:
+      priorityClassName: system-node-critical
+      hostNetwork: true
+      {{- with $k.daemonSet.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $k.daemonSet.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: openbao-kms-plugin
+          image: {{ $img }}
+          command:
+            - /vault-kubernetes-kms
+            - -vault-address={{ $k.openbaoAddress }}
+            - -vault-ca-cert={{ $k.caCertPath }}
+            - -transit-key={{ $k.transitKey }}
+            - -auth-method=approle
+            - -approle-mount={{ $k.approle.mount }}
+            - -socket=unix://{{ $sock }}
+          env:
+            - {name: VAULT_KMS_APPROLE_ROLE_ID, valueFrom: {secretKeyRef: {name: {{ $k.approle.secretName | quote }}, key: {{ $k.approle.roleIdKey | quote }}}}}
+            - {name: VAULT_KMS_APPROLE_SECRET_ID, valueFrom: {secretKeyRef: {name: {{ $k.approle.secretName | quote }}, key: {{ $k.approle.secretIdKey | quote }}}}}
+          securityContext: {allowPrivilegeEscalation: false}
+          volumeMounts:
+            - {name: kms, mountPath: {{ $k.socketDir }}}
+            - {name: ca, mountPath: {{ dir $k.caCertPath }}, readOnly: true}
+          livenessProbe: {httpGet: {path: /health, port: 8080}}
+          readinessProbe: {httpGet: {path: /live, port: 8080}}
+      volumes:
+        - name: kms
+          hostPath: {path: {{ $k.socketDir }}, type: DirectoryOrCreate}
+        - name: ca
+          hostPath: {path: {{ dir $k.caCertPath }}, type: Directory}
+{{- end }}
+{{- end }}

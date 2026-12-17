@@ -1,0 +1,15 @@
+# Values fragment: a consumer that can only sign (and read the public key of) the key `audit-checkpoint`.
+transit:
+  keys:
+    - name: audit-checkpoint
+      type: ed25519          # signing key
+      exportable: false      # the only accepted value
+      rotationPeriod: 720h   # new key version every 30 days; old versions still verify
+
+consumers:
+  - name: audit-checkpoint-signer
+    serviceAccount: audit-signer       # this ServiceAccount, in this namespace, and no other
+    namespace: krateo-system
+    policy:
+      operations: [sign]               # add `verify` for a verifier, or give the verifier its own consumer
+      keys: [audit-checkpoint]

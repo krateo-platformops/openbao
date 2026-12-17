@@ -1,0 +1,14 @@
+# Published versions of this repo's charts that must not be pinned.
+#
+# A tag cannot be withdrawn: it stays in the registry and looks like any other release. This list is
+# how a release is marked bad where a pinning session will see it. An entry is a claim this repo
+# makes about its OWN release, so its reason must say what was measured and what was inferred; a
+# version that is merely superseded does not belong.
+#
+#   retracted:
+#     - version: X.Y.Z            # or `versions: [X.Y.Z, ...]`, never both, never empty
+#       charts: [openbao]
+#       use: X.Y.Z                # the version to pin instead
+#       reason: >-
+#         ...
+retracted: []

@@ -1,0 +1,12 @@
+# CI fixture: dummy public key blobs (format only) and placeholder digests.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+transit:
+  keys:
+    - {name: audit-checkpoint, type: ed25519, exportable: false, rotationPeriod: 720h}
+consumers:
+  - name: audit-checkpoint-signer
+    serviceAccount: audit-signer
+    namespace: krateo-system
+    policy: {operations: [sign], keys: [audit-checkpoint]}

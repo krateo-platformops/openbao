@@ -1,0 +1,14 @@
+# CI fixture: dummy public key blobs (format only) and placeholder digests.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+unseal:
+  mode: pkcs11
+  pkcs11:
+    lib: /hsm/libpkcs11.so
+    tokenLabel: OpenBao
+    keyLabel: bao-seal-key
+    pinSecretRef: {name: hsm-pin, key: pin}
+    plugin: {command: openbao-plugin-kms-pkcs11}
+extraVolumes: [{name: hsm, hostPath: {path: /opt/hsm, type: Directory}}]
+extraVolumeMounts: [{name: hsm, mountPath: /hsm, readOnly: true}]

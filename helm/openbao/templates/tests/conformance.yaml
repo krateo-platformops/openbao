@@ -1,0 +1,52 @@
+{{- if .Values.conformanceProbe.enabled }}
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- range $kind := list "consumer" "outsider" }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $fn }}-conformance-{{ $kind }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "openbao.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: conformance
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "openbao.sa" (list $ (printf "conformance-%s" $kind)) }}
+  {{- include "openbao.imagePullSecrets" $ | nindent 2 }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 100
+    runAsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: {{ include "openbao.image" $ | quote }}
+      imagePullPolicy: {{ $.Values.image.pullPolicy }}
+      command: [sh, /scripts/conformance.sh]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      env:
+        - {name: BAO_ADDR, value: {{ include "openbao.activeAddr" $ | quote }}}
+        - {name: ROLE_KIND, value: {{ $kind | quote }}}
+        - {name: KEY, value: {{ $.Values.conformanceProbe.keyName | quote }}}
+        - {name: HOME, value: /tmp}
+      volumeMounts:
+        - {name: scripts, mountPath: /scripts, readOnly: true}
+        - {name: tls, mountPath: /openbao/tls, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
+    - name: tls
+      secret:
+        secretName: {{ include "openbao.tlsSecret" $ }}
+        items: [{key: ca.crt, path: ca.crt}]
+    - {name: tmp, emptyDir: {}}
+{{- end }}
+{{- end }}

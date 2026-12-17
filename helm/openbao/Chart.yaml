@@ -1,0 +1,23 @@
+apiVersion: v2
+name: openbao
+description: >-
+  OpenBao as the platform's own key service: 3-node raft HA, cert-manager TLS, unseal chosen by a
+  hosting profile, declarative transit keys and Kubernetes-auth consumers, status and conformance probe.
+type: application
+version: CHART_VERSION
+appVersion: "CHART_VERSION"
+kubeVersion: ">= 1.30.0-0"
+home: https://github.com/krateo-platformops/openbao
+# Where this chart's appVersion is tagged. The installer's pin gate resolves a pin by matching
+# appVersion against tags in these repos; without it the pin is unresolvable and refused.
+sources:
+  - https://github.com/krateo-platformops/openbao
+keywords:
+  - krateo
+  - openbao
+  - kms
+  - transit
+  - key-management
+# installer attributes a published chart to its publisher through this annotation of the chart itself.
+annotations:
+  org.opencontainers.image.source: https://github.com/krateo-platformops/openbao

@@ -1,0 +1,1231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "openbao chart values",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tls",
+    "unseal"
+  ],
+  "properties": {
+    "fullnameOverride": {
+      "type": "string",
+      "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "maxLength": 40
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^$|^sha256:[a-f0-9]{64}$"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "toolsImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^$|^sha256:[a-f0-9]{64}$"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "replicas": {
+      "type": "integer",
+      "enum": [
+        3,
+        5,
+        7
+      ]
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": {
+          "type": "string",
+          "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+        },
+        "storageClassName": {
+          "type": "string"
+        },
+        "accessMode": {
+          "enum": [
+            "ReadWriteOnce",
+            "ReadWriteOncePod"
+          ]
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "type": "object"
+        },
+        "limits": {
+          "type": "object"
+        }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "priorityClassName": {
+      "type": "string"
+    },
+    "nodeSelector": {
+      "type": "object"
+    },
+    "tolerations": {
+      "type": "array"
+    },
+    "topologySpreadConstraints": {
+      "type": "array"
+    },
+    "podAnnotations": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "podLabels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "extraVolumes": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "extraVolumeMounts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "antiAffinity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "required",
+            "preferred"
+          ]
+        },
+        "topologyKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "maxUnavailable": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        }
+      }
+    },
+    "tls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "certManager"
+      ],
+      "properties": {
+        "certManager": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "issuerRef"
+          ],
+          "properties": {
+            "issuerRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "Issuer",
+                    "ClusterIssuer"
+                  ]
+                },
+                "group": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "secretName": {
+              "type": "string"
+            },
+            "duration": {
+              "type": "string",
+              "pattern": "^[0-9]+h$"
+            },
+            "renewBefore": {
+              "type": "string",
+              "pattern": "^[0-9]+h$"
+            },
+            "extraDnsNames": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "privateKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "algorithm": {
+                  "enum": [
+                    "RSA",
+                    "ECDSA"
+                  ]
+                },
+                "size": {
+                  "type": "integer",
+                  "enum": [
+                    256,
+                    384,
+                    2048,
+                    4096
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unseal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "gcpckms",
+            "awskms",
+            "azurekeyvault",
+            "pkcs11",
+            "shamir",
+            "transit"
+          ]
+        },
+        "shamir": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Shamir needs no settings: the share count and threshold are init.shares and init.threshold."
+        },
+        "gcpckms": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "type": "string"
+            },
+            "region": {
+              "type": "string"
+            },
+            "keyRing": {
+              "type": "string"
+            },
+            "cryptoKey": {
+              "type": "string"
+            },
+            "gcpServiceAccount": {
+              "type": "string"
+            },
+            "credentialsSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              }
+            },
+            "plugin": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "properties": {
+                "image": {
+                  "type": "string",
+                  "pattern": "^$|^[^@\\s]+@sha256:[a-f0-9]{64}$"
+                },
+                "command": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]*$"
+                }
+              }
+            }
+          }
+        },
+        "awskms": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "region": {
+              "type": "string"
+            },
+            "kmsKeyId": {
+              "type": "string"
+            },
+            "endpoint": {
+              "type": "string"
+            },
+            "roleArn": {
+              "type": "string"
+            },
+            "credentialsSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "accessKeyIdKey": {
+                  "type": "string"
+                },
+                "secretAccessKeyKey": {
+                  "type": "string"
+                }
+              }
+            },
+            "plugin": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "properties": {
+                "image": {
+                  "type": "string",
+                  "pattern": "^$|^[^@\\s]+@sha256:[a-f0-9]{64}$"
+                },
+                "command": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]*$"
+                }
+              }
+            }
+          }
+        },
+        "azurekeyvault": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tenantId": {
+              "type": "string"
+            },
+            "vaultName": {
+              "type": "string"
+            },
+            "keyName": {
+              "type": "string"
+            },
+            "environment": {
+              "type": "string"
+            },
+            "clientId": {
+              "type": "string"
+            },
+            "clientSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              }
+            },
+            "plugin": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "properties": {
+                "image": {
+                  "type": "string",
+                  "pattern": "^$|^[^@\\s]+@sha256:[a-f0-9]{64}$"
+                },
+                "command": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]*$"
+                }
+              }
+            }
+          }
+        },
+        "pkcs11": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lib": {
+              "type": "string"
+            },
+            "tokenLabel": {
+              "type": "string"
+            },
+            "slot": {
+              "type": "string"
+            },
+            "keyLabel": {
+              "type": "string"
+            },
+            "pinSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              }
+            },
+            "plugin": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "properties": {
+                "image": {
+                  "type": "string",
+                  "pattern": "^$|^[^@\\s]+@sha256:[a-f0-9]{64}$"
+                },
+                "command": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]*$"
+                }
+              }
+            }
+          }
+        },
+        "transit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "type": "string",
+              "pattern": "^$|^https://[^\\s\"]+$"
+            },
+            "keyName": {
+              "type": "string"
+            },
+            "mountPath": {
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "tlsServerName": {
+              "type": "string"
+            },
+            "tokenSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              }
+            },
+            "caSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "init": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "shares": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "pgpPublicKeys": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9+/]{20,}={0,2}$"
+          }
+        },
+        "waitTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 30
+        }
+      }
+    },
+    "transit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                "maxLength": 63
+              },
+              "type": {
+                "enum": [
+                  "ed25519",
+                  "aes256-gcm96"
+                ]
+              },
+              "exportable": {
+                "const": false
+              },
+              "rotationPeriod": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*h$|^0$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "consumers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "serviceAccount",
+          "namespace",
+          "policy"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 63
+          },
+          "serviceAccount": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 63
+          },
+          "namespace": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 63
+          },
+          "policy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operations",
+              "keys"
+            ],
+            "properties": {
+              "operations": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "sign",
+                    "verify",
+                    "encrypt",
+                    "decrypt"
+                  ]
+                }
+              },
+              "keys": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "maxLength": 63
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kubernetes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tokenTtl": {
+              "type": "string",
+              "pattern": "^[0-9]+[mh]$"
+            },
+            "audience": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "reconcile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prune": {
+          "type": "boolean"
+        },
+        "waitTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 30
+        },
+        "backoffLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "schedule": {
+          "type": "string",
+          "minLength": 9
+        },
+        "configMapName": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 63
+        }
+      }
+    },
+    "conformanceProbe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "keyName": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 63
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "extraIngress": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "namespace"
+                ],
+                "properties": {
+                  "namespace": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "maxLength": 63
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "cidr"
+                ],
+                "properties": {
+                  "cidr": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F:.]+/[0-9]+$"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "authDelegator": {
+          "type": "boolean"
+        }
+      }
+    },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "schedule": {
+          "type": "string",
+          "minLength": 9
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "serviceAccountAnnotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "s3": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "bucket": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string",
+              "pattern": "^$|^s3://\\S+$"
+            },
+            "expireDays": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "credentialsSecretName": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "kmsPlugin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "transitKey": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 63
+        },
+        "rotationPeriod": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*h$|^0$"
+        },
+        "openbaoAddress": {
+          "type": "string",
+          "pattern": "^$|^https://[^\\s\"]+$"
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "registry": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "socketDir": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$"
+        },
+        "approle": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mount": {
+              "type": "string"
+            },
+            "secretName": {
+              "type": "string"
+            },
+            "roleIdKey": {
+              "type": "string"
+            },
+            "secretIdKey": {
+              "type": "string"
+            }
+          }
+        },
+        "daemonSet": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "nodeSelector": {
+              "type": "object"
+            },
+            "tolerations": {
+              "type": "array"
+            }
+          }
+        },
+        "certRole": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kubeletPem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "caCertPath": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "mode": {
+                "const": "gcpckms"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "gcpckms": {
+                "required": [
+                  "project",
+                  "region",
+                  "keyRing",
+                  "cryptoKey"
+                ],
+                "properties": {
+                  "project": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "region": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "keyRing": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "cryptoKey": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "mode": {
+                "const": "awskms"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "awskms": {
+                "required": [
+                  "region",
+                  "kmsKeyId"
+                ],
+                "properties": {
+                  "region": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kmsKeyId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "mode": {
+                "const": "azurekeyvault"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "azurekeyvault": {
+                "required": [
+                  "tenantId",
+                  "vaultName",
+                  "keyName"
+                ],
+                "properties": {
+                  "tenantId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "vaultName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "keyName": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "mode": {
+                "const": "pkcs11"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "pkcs11": {
+                "required": [
+                  "lib",
+                  "keyLabel"
+                ],
+                "properties": {
+                  "lib": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "keyLabel": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "mode": {
+                "const": "transit"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "unseal": {
+            "properties": {
+              "transit": {
+                "required": [
+                  "address",
+                  "keyName",
+                  "mountPath"
+                ],
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "keyName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "mountPath": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "backup": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          },
+          "unseal": {}
+        },
+        "required": [
+          "backup"
+        ]
+      },
+      "then": {
+        "properties": {
+          "backup": {
+            "properties": {
+              "s3": {
+                "required": [
+                  "host",
+                  "bucket",
+                  "uri"
+                ],
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "bucket": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uri": {
+                    "type": "string",
+                    "minLength": 6
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kmsPlugin": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "kmsPlugin"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kmsPlugin": {
+            "properties": {
+              "openbaoAddress": {
+                "type": "string",
+                "minLength": 9
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

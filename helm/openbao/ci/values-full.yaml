@@ -1,0 +1,20 @@
+# CI fixture: dummy public key blobs (format only) and placeholder digests.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+transit:
+  keys:
+    - {name: audit-checkpoint, type: ed25519, exportable: false, rotationPeriod: 720h}
+    - {name: payload, type: aes256-gcm96, rotationPeriod: 2160h}
+consumers:
+  - {name: audit-checkpoint-signer, serviceAccount: audit-signer, namespace: krateo-system, policy: {operations: [sign, verify], keys: [audit-checkpoint]}}
+  - {name: payload-crypto, serviceAccount: payload, namespace: apps, policy: {operations: [encrypt, decrypt], keys: [payload]}}
+backup:
+  enabled: true
+  s3: {host: s3.eu-central-1.amazonaws.com, bucket: bao-snapshots, uri: "s3://bao-snapshots/prod/"}
+  serviceAccountAnnotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/bao-backup"}
+kmsPlugin:
+  enabled: true
+  openbaoAddress: https://bao.example.internal:8200
+  approle: {secretName: kms-approle}
+  daemonSet: {enabled: true}

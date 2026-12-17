@@ -1,0 +1,247 @@
+# Design
+
+## Scope
+
+OpenBao is the platform's own key service: other platform components ask it to sign, verify, encrypt and decrypt
+with keys that never leave it. The chart is the same on every host. What differs between hosts is how a restarted
+node gets its root key back (the *seal*), and that is the single, typed `unseal` profile.
+
+Not in scope: a secrets (KV) engine, human SSO, multi-cluster replication, dev mode.
+
+## Threat model
+
+| Asset | Threat | Control |
+| --- | --- | --- |
+| Transit key material | Read by a consumer or an operator | Keys are created with `exportable: false` (schema allows nothing else; the reconciler refuses an exportable key it finds). Consumer policies grant `update` on `sign`/`verify`/`encrypt`/`decrypt` and `read` of the key's public metadata only; never `export`, `delete`, `sudo`. |
+| Root key (sealed storage) | Disk or PVC theft | Raft data is encrypted by the barrier; the barrier key is wrapped by the seal. A stolen PVC is useless without the seal (KMS/HSM/transit key, or the Shamir shares). |
+| Recovery / unseal shares | Leak through Kubernetes or logs | `bao operator init` PGP-encrypts every share to a public key supplied as a value. Only ciphertext is written, to a ConfigMap. No Secret is rendered by the chart; scripts never echo, trace or store plaintext (tested). |
+| Root token | Persisted, then stolen | With auto-unseal it exists only in a shell variable of the init Job, is used to create the chart's own auth roles, and is revoked on exit. With Shamir it is PGP-encrypted to the first key and the Job never sees it. |
+| Cloud credentials | Created or stored by the chart | The chart creates none. Workload identity annotations on the ServiceAccount, or `*SecretRef` references to Secrets you manage. |
+| Reconciler / status / backup identities | Privilege creep | One ServiceAccount and one OpenBao role each, 10-15 minute tokens, policies as narrow as the work: the reconciler cannot delete a key, cannot touch policies or roles that are not `consumer-*`, cannot enable auth methods, and has no Kubernetes permissions. |
+| Network | Lateral reach to 8200/8201 | NetworkPolicy admits peers (8200, 8201), this chart's own jobs, and the namespaces of declared consumers and `networkPolicy.extraIngress` (8200 only). |
+| Transport | Eavesdropping, impersonation | API TLS 1.2+ from a cert-manager certificate (auto-reloaded on rotation); peers join over it with the issuer CA. The raft cluster port 8201 is always mutually authenticated with certificates OpenBao generates itself. |
+| Node loss | Availability | 3+ voters, required anti-affinity, `maxUnavailable: 1` PDB. |
+| Sealed or lost seal key | Data unrecoverable | Documented: back up the seal key by the provider's means; take raft snapshots (below). Losing the seal key loses the data. |
+
+Out of scope: a compromised cluster-admin (can read pod memory, exec into pods, replace the chart's Jobs) and a
+compromised cloud IAM that can use the seal key. Both are the trust anchor of the host.
+
+## Unseal profiles
+
+| `unseal.mode` | Suits | Credentials | Needs |
+| --- | --- | --- | --- |
+| `gcpckms` | GKE, GCE | workload identity (`gcpServiceAccount`) or a Secret key with the credentials JSON | plugin (see below); the Google service account needs `cloudkms.cryptoKeyEncrypterDecrypter` and `cloudkms.cryptoKeys.get` on the key |
+| `awskms` | EKS, EC2 | IRSA (`roleArn`) or a Secret with the access key pair | plugin; `kms:Encrypt`, `kms:Decrypt`, `kms:DescribeKey` |
+| `azurekeyvault` | AKS, Azure VMs | workload identity (`clientId`) or a Secret key with the client secret | plugin; get/wrap/unwrap key permissions |
+| `pkcs11` | On-prem or bare metal with an HSM | PIN from a Secret reference | plugin (or an HSM-enabled image), the HSM client library in the pod (`extraVolumes`), device access |
+| `transit` | Anywhere a second, already-trusted OpenBao exists (a root of trust) | token from a Secret reference | the other OpenBao reachable over HTTPS; its token only needs encrypt/decrypt on one transit key |
+| `shamir` | Air-gapped, evaluation, or until a better root exists | none | a human to unseal every node after every restart; no automatic recovery from node loss |
+
+Auto-unseal modes make a restarted node available on its own. `shamir` does not: treat it as the weakest profile.
+
+**Seal plugins.** From OpenBao 2.7 the vendor seals (`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`) are no longer in the
+standalone binary and are shipped as KMS plugins from `openbao-plugins`. The chart therefore requires, for those four
+modes, either `plugin.image` (an OCI reference **pinned by digest**; OpenBao downloads and verifies it at start, which
+needs egress to the registry) or `plugin.command` (a binary already in your own image). `transit` and `shamir` are
+built in. The chart pins no plugin digest itself: pick a release of the plugin you trust and put its digest in values.
+
+## What is hosting specific, and what is not
+
+Hosting specific, all inside `unseal.*` and nothing else:
+
+- the `seal` stanza and the plugin declaration in the rendered configuration;
+- the workload-identity annotation on the server ServiceAccount (and the Azure pod label);
+- the environment, volumes and mounts of file-shaped credentials, always by Secret reference.
+
+Not hosting specific: raft HA, TLS, init, transit, Kubernetes auth, consumers, status, the probe, the NetworkPolicy,
+backup. Moving a platform from one host to another means changing `unseal` and migrating the seal (see Upgrades).
+
+## Why own templates and not the upstream chart as a dependency
+
+The upstream `openbao` chart (0.30.8, OpenBao 2.7.3) is good, but a parent chart cannot remap its own values into a subchart's
+values: values flow parent to child only under the child's name, or through `global`. The unseal profile has to drive,
+at once, the seal stanza (a raw HCL string in the subchart), the server ServiceAccount annotations, the container
+environment from Secret references, the credential volumes and mounts, and pod labels. In the upstream chart only the HCL
+string passes through `tpl`; environment, volumes and annotations do not, so a typed `unseal` block in the parent could not
+reach them. The alternative, asking the operator to repeat the same facts under `openbao.server.*`, is exactly the untyped,
+per-host editing this chart exists to avoid. So the chart renders its own StatefulSet, Services and PDB, closely following
+upstream's shape (service_registration labels, headless service with not-ready addresses, raft with `retry_join`).
+Upstream's `openbao-snapshot-agent` image is reused for backup rather than rewritten.
+
+## Initialisation and where every secret lives
+
+One Job, `<release>-init` (post-install and post-upgrade hook, idempotent: an initialised cluster is left alone).
+It has two containers sharing a memory-backed volume:
+
+1. `init` (the OpenBao image) waits for `publisher` to confirm it can write the ConfigMap, then runs `bao operator init`
+   against pod 0:
+   - auto-unseal: `-recovery-shares N -recovery-threshold T -recovery-pgp-keys <public keys>`
+   - shamir: `-key-shares N -key-threshold T -pgp-keys <public keys> -root-token-pgp-key <first key>`
+2. `publisher` (a kubectl image with a shell) copies `init-output.json` into the ConfigMap `<release>-init-output`
+   (never overwriting an earlier one; a timestamp is added instead).
+
+| Item | Where it exists | Where it never exists |
+| --- | --- | --- |
+| Recovery or unseal shares, plaintext | Only in the heads of the share holders, after they decrypt | Any Secret, ConfigMap, log, file, env var, or this chart's process memory (encrypted by OpenBao itself inside `operator init`) |
+| Recovery or unseal shares, PGP ciphertext | ConfigMap `<release>-init-output` (`init-output.json`), memory-backed `/out` of the Job | n/a: ciphertext |
+| PGP public keys | ConfigMap `<release>-pgp` | n/a: public |
+| PGP private keys | The holders' own keyrings | The cluster |
+| Root token, auto-unseal | A shell variable of the `init` container, for the seconds of bootstrap; revoked on exit | Any file, Secret, ConfigMap, log, the publisher container |
+| Root token, shamir | PGP ciphertext in `init-output.json`, encrypted to the first key | The Job's memory |
+| Reconciler, status and snapshot tokens | A shell variable of each Job, 10-15 minute TTL, revoked on exit | Any file or Secret |
+| Seal credentials | Workload identity, or the Secret **you** manage, read by the kubelet into an env var or file of the server pod | Rendered by this chart |
+| Transit key material | OpenBao's barrier (encrypted raft data) | Anywhere outside OpenBao: keys are not exportable |
+
+If the publisher cannot be confirmed able to write before init, init does not run, because losing the encrypted shares
+after initialisation would be unrecoverable. If init succeeds but publishing then fails, the Job fails loudly and the
+encrypted output is in the pod's memory volume until the pod is removed: fetch it with `kubectl cp` at once.
+
+This is the cleanest documented route: `operator init` supports PGP-encrypted shares and a PGP-encrypted root token natively,
+so no tool is added to the image and no plaintext share ever reaches Kubernetes. Holders decrypt with `gpg` and keep
+the plaintext offline.
+
+### Auto-unseal: how the reconciler gets a token without a persisted root token
+
+The init Job holds the root token in a variable only long enough to: enable Kubernetes auth (the server uses its own
+ServiceAccount, bound to `system:auth-delegator`, to review tokens), enable the transit mount, write three policies
+(`reconciler`, `status`, `snapshot`) and create three Kubernetes-auth roles bound to the chart's ServiceAccounts
+`<release>-reconciler`, `-status`, `-snapshot`. It then revokes the root token. Every later run logs in with its own
+ServiceAccount token and receives a token with a 15-minute TTL under a narrow policy. If you ever need a root token,
+generate one with the recovery shares (`bao operator generate-root`) and revoke it afterwards.
+
+The three policies are written at init only. If a later chart version needs a new path for one of them, that version's
+changelog says so and gives the `bao policy write` command; the reconciler cannot rewrite its own policy by design.
+
+### Shamir: the one manual step
+
+Shamir shares are PGP ciphertext and nothing in the cluster can decrypt them, so a human completes the bootstrap:
+
+1. `kubectl get cm <release>-init-output -o jsonpath='{.data.init-output\.json}'`; each holder decrypts their own
+   entry of `unseal_keys_b64` (`base64 -d | gpg --decrypt | base64`).
+2. At least `threshold` holders run `bao operator unseal` against **each** pod (pod 0 first; pods 1 and 2 join through
+   `retry_join` and each must be unsealed too).
+3. The holder of the first key decrypts the root token (`root_token`), runs `bao login`, then creates the same objects the
+   auto-unseal Job creates, using the policies already rendered in the `<release>-ops` ConfigMap:
+   ```sh
+   bao auth enable kubernetes
+   bao write auth/kubernetes/config kubernetes_host=https://kubernetes.default.svc
+   bao secrets enable -path=transit transit
+   for p in reconciler status snapshot; do
+     kubectl get cm <release>-ops -o jsonpath="{.data.policy-$p\.hcl}" | bao policy write $p -
+     bao write auth/kubernetes/role/$p bound_service_account_names=<release>-$p \
+       bound_service_account_namespaces=<namespace> token_policies=$p token_ttl=15m token_max_ttl=30m
+   done
+   bao token revoke -self
+   ```
+4. `helm upgrade` (or any re-run of the reconcile Job) now applies keys and consumers.
+
+Until step 3 is done the reconcile Job reports that the cluster is sealed or not bootstrapped and exits successfully,
+so a Shamir install is never reported failed because a human has not acted yet. After every node restart the cluster is
+sealed again until the shares are re-entered.
+
+## Declarative keys and consumers
+
+`transit.keys[]`: `{name, type, exportable: false, rotationPeriod}`. `ed25519` signs and verifies, `aes256-gcm96`
+encrypts and decrypts; the render fails if a consumer asks for an operation the key type cannot do. `rotationPeriod`
+is whole hours (`720h`) or `0`. The reconciler creates missing keys, sets auto-rotation, refuses to change a key's type
+or to touch an exportable key, and never deletes a key (a key removed from values is reported by status and left in place;
+deletion is a deliberate manual act because it destroys data).
+
+`consumers[]`: `{name, serviceAccount, namespace, policy: {operations, keys}}`. Each consumer becomes policy
+`consumer-<name>` and a Kubernetes-auth role `consumer-<name>` bound to exactly that ServiceAccount in that namespace
+(15-minute tokens). Default: none. With `reconcile.prune: true` a consumer removed from values has its role and policy
+removed on the next upgrade.
+
+Example (see `examples/audit-checkpoint-signer.yaml`): an audit checkpoint signer, `sign` on the `ed25519` key
+`audit-checkpoint`. Its verifier would be a second consumer with `verify` on the same key.
+
+Consumers authenticate with their ServiceAccount token at `auth/kubernetes/login` role `consumer-<name>` over
+`https://<release>-active.<namespace>.svc:8200`, and need the issuer's CA (`ca.crt` of the TLS secret; distribute it with
+your trust distribution of choice, for example trust-manager).
+
+## Status
+
+The CronJob `<release>-status` (every 5 minutes by default) writes the ConfigMap `openbao-status` (`status.configMapName`):
+
+| Key | Meaning |
+| --- | --- |
+| `unsealMode` | the chosen mode |
+| `sealed` | `true` if any pod is sealed or unreachable |
+| `sealedPods`, `unreachablePods` | counts |
+| `raftPeers` | members of the raft configuration (needs the `status` role; `unknown` before bootstrap) |
+| `transitKeys` | comma-separated key names |
+| `kmsPluginReady` | `disabled`; `unmanaged` for static pods (not observable from here); `true`/`false` for the DaemonSet |
+| `updatedAt` | UTC timestamp |
+
+## Conformance probe
+
+`helm test <release>` runs two pods:
+
+- `conformance-consumer`, whose ServiceAccount is the probe consumer: logs in, signs a message with the probe key,
+  verifies it (`valid: true`), verifies a tampered message (`valid: false`), is refused when signing with a key outside
+  its policy, and is refused access to `sys/` paths;
+- `conformance-outsider`, a ServiceAccount that is not a consumer, the planted control: it **must be refused** at login.
+  If it obtains a token the test fails.
+
+The probe key (`conformance-probe`, ed25519) and consumer exist only while `conformanceProbe.enabled` is true.
+
+## KMS plugin for apiserver Secret encryption (optional, controlled clusters only)
+
+`kmsPlugin.enabled` (default `false`) renders, in ConfigMap `<release>-kms-plugin`, an `EncryptionConfiguration`
+(`kms` provider `apiVersion: v2`, unix socket endpoint) and a static pod manifest for the plugin, creates the transit key
+`kms-apiserver` (aes256-gcm96) and the policy `consumer-kms-apiserver` (encrypt, decrypt, read key). With
+`kmsPlugin.daemonSet.enabled` it also renders a DaemonSet on control-plane nodes (AppRole credentials from a Secret you
+manage).
+
+- **Plugin**: [`FalcoSuessgott/vault-kubernetes-kms`](https://github.com/FalcoSuessgott/vault-kubernetes-kms) (MIT, KMS v1 and v2, releases
+  up to v1.4.0, recent commits). It is written for HashiCorp Vault. I found no maintained plugin written for
+  OpenBao; OpenBao's transit and auth API are Vault-compatible, but compatibility of this plugin with OpenBao is not
+  stated by its project and has not been exercised here. Treat it as **documentation plus artifacts to test**, not a
+  tested path. Nothing was hand-rolled.
+- **Where it applies**: only where you configure the kube-apiserver (kubeadm, k3s, RKE2, Talos, bare metal): you add
+  `--encryption-provider-config=<file>` and the plugin's socket directory to the apiserver, and run the plugin as a
+  static pod on every control-plane node so it is up before the apiserver. A static pod cannot reference a Secret, so the
+  secret-free path is certificate auth with the kubelet's client certificate: enable OpenBao's `cert` auth, register a
+  role (`kmsPlugin.certRole`) that trusts the cluster CA and maps to policy `consumer-kms-apiserver`, and place OpenBao's CA at
+  `kmsPlugin.caCertPath` on each node. Those two steps need a privileged token and are done by you, once.
+- **Never in the same cluster it protects**: if OpenBao runs in the cluster whose Secrets it encrypts, the apiserver
+  needs OpenBao to read the Secrets OpenBao needs to start. Run this chart in a separate management cluster and point
+  `kmsPlugin.openbaoAddress` at it.
+- **Managed control planes (GKE, EKS, AKS)**: unavailable. You cannot add an apiserver flag, a static pod or a
+  host socket there. The provider's own KMS integration (envelope encryption of etcd with a key in the provider's KMS)
+  is the supported route and is the documented gap: this chart does not cover it.
+- Back up the `kms-apiserver` key's availability like the seal key: losing it makes encrypted Secrets unreadable.
+
+## NetworkPolicy
+
+`networkPolicy.enabled` (default `true`) selects the server pods and admits ingress only from: server pods (8200, 8201);
+this chart's own job pods in the release namespace (8200); the namespaces of declared consumers and of
+`networkPolicy.extraIngress[].namespace` (8200); and `extraIngress[].cidr` blocks (8200). Egress is not restricted. It
+needs a CNI that enforces NetworkPolicy; on one that does not, the policy is silently inert.
+
+## Backup
+
+`backup.enabled` (default `false`) runs a CronJob using the upstream `openbao-snapshot-agent` image: it logs in with Kubernetes auth
+(role `snapshot`, created at init, read-only on `sys/storage/raft/snapshot`), takes a raft snapshot, uploads it to
+the S3-compatible bucket in `backup.s3.*`, and expires old snapshots after `backup.s3.expireDays`. S3 credentials come
+from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) or from
+workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
+seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
+
+## Upgrades
+
+- `helm upgrade` rolls the StatefulSet one pod at a time (`RollingUpdate`, PDB `maxUnavailable: 1`). Take a raft snapshot first.
+- The init Job re-runs and exits at once on an initialised cluster; the reconcile Job re-applies the declared state.
+- Changing the OpenBao image minor version: read OpenBao's upgrade notes; standbys restart before the active node.
+- Changing `unseal.mode` (seal migration) is not a values-only change: OpenBao needs the old seal marked `disabled = true`
+  next to the new one for one start, then the recovery shares. This chart does not automate it.
+- Cert-manager rotates the API certificate; the listener reloads it without a restart (`tls_auto_reload`).
+- `replicas` can grow in odd steps (3, 5, 7); shrinking needs `bao operator raft remove-peer` first.
+
+## Not yet exercised on a cluster
+
+This repository has been linted, rendered for every unseal mode and unit-tested; the Jobs' shell scripts pass
+shellcheck. They have **not** been run against a live OpenBao. Before the first production use, run an install on a
+disposable cluster and `helm test`. Items that rest on documentation rather than on observation: the PGP key file format
+accepted by `-pgp-keys` (base64 binary key), the plugin image names of `openbao-plugins`, the `alpine/kubectl` image having a
+shell, and the KMS plugin's compatibility with OpenBao.

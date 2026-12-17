@@ -1,0 +1,70 @@
+{{- if .Values.backup.enabled }}
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $s3 := .Values.backup.s3 -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-snapshot
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+data:
+  S3_HOST: {{ $s3.host | quote }}
+  S3_BUCKET: {{ $s3.bucket | quote }}
+  S3_URI: {{ $s3.uri | quote }}
+  S3_EXPIRE_DAYS: {{ $s3.expireDays | quote }}
+  BAO_AUTH_PATH: kubernetes
+  BAO_ROLE: snapshot
+  BAO_ADDR: {{ include "openbao.activeAddr" . | quote }}
+  BAO_CACERT: /openbao/tls/ca.crt
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fn }}-snapshot
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            {{- include "openbao.clientLabels" . | nindent 12 }}
+            app.kubernetes.io/component: snapshot
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "openbao.sa" (list . "snapshot") }}
+          {{- include "openbao.imagePullSecrets" . | nindent 10 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 1000
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: snapshot
+              image: {{ printf "%s:%s" .Values.backup.image.repository .Values.backup.image.tag | quote }}
+              imagePullPolicy: {{ .Values.backup.image.pullPolicy }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              envFrom:
+                - configMapRef: {name: {{ $fn }}-snapshot}
+              {{- with $s3.credentialsSecretName }}
+              env:
+                - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: AWS_ACCESS_KEY_ID}}}
+                - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: AWS_SECRET_ACCESS_KEY}}}
+              {{- end }}
+              volumeMounts:
+                - {name: snapshots, mountPath: /bao-snapshots}
+                - {name: tls, mountPath: /openbao/tls, readOnly: true}
+          volumes:
+            - {name: snapshots, emptyDir: {}}
+            - name: tls
+              secret:
+                secretName: {{ include "openbao.tlsSecret" . }}
+                items: [{key: ca.crt, path: ca.crt}]
+{{- end }}

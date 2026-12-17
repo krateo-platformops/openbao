@@ -1,0 +1,82 @@
+suite: HA, raft, TLS and network posture
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/statefulset.yaml, templates/pdb.yaml, templates/certificate.yaml, templates/networkpolicy.yaml, templates/configmap.yaml, templates/services.yaml]
+values: [../ci/values-shamir.yaml]
+tests:
+  - it: three replicas on raft with a PVC each
+    template: templates/statefulset.yaml
+    asserts:
+      - equal: {path: spec.replicas, value: 3}
+      - equal: {path: 'spec.volumeClaimTemplates[0].metadata.name', value: data}
+      - equal: {path: 'spec.volumeClaimTemplates[0].spec.resources.requests.storage', value: 10Gi}
+  - it: raft storage joins every peer over TLS, and the server never runs in dev mode
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'storage "raft"'}
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'leader_api_addr *= "https://openbao-2.openbao-internal.krateo-system.svc:8200"'}
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'leader_ca_cert_file'}
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'tls_cert_file'}
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'tls_disable'}
+  - it: no dev flag anywhere in the server command
+    template: templates/statefulset.yaml
+    asserts:
+      - equal: {path: 'spec.template.spec.containers[0].args', value: [server, -config=/openbao/config/config.hcl]}
+      - notMatchRegex: {path: 'spec.template.spec.containers[0].command[0]', pattern: 'dev'}
+  - it: required anti-affinity by hostname
+    template: templates/statefulset.yaml
+    asserts:
+      - equal: {path: 'spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey', value: kubernetes.io/hostname}
+  - it: preferred anti-affinity when asked
+    template: templates/statefulset.yaml
+    set: {antiAffinity.mode: preferred}
+    asserts:
+      - exists: {path: 'spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution'}
+      - notExists: {path: 'spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution'}
+  - it: PodDisruptionBudget allows one voter down
+    template: templates/pdb.yaml
+    asserts:
+      - equal: {path: spec.maxUnavailable, value: 1}
+  - it: certificate comes from the configured issuer and covers the pod names
+    template: templates/certificate.yaml
+    asserts:
+      - equal: {path: spec.issuerRef.name, value: platform-ca}
+      - equal: {path: spec.issuerRef.kind, value: ClusterIssuer}
+      - contains: {path: spec.dnsNames, content: "*.openbao-internal.krateo-system.svc"}
+      - contains: {path: spec.ipAddresses, content: 127.0.0.1}
+  - it: the server mounts the certificate secret
+    template: templates/statefulset.yaml
+    asserts:
+      - contains: {path: spec.template.spec.volumes, content: {name: tls, secret: {secretName: openbao-tls, defaultMode: 288}}}
+  - it: ready means the process answers whatever the seal state
+    template: templates/statefulset.yaml
+    asserts:
+      - matchRegex: {path: 'spec.template.spec.containers[0].readinessProbe.httpGet.path', pattern: 'sealedcode=200&uninitcode=200'}
+  - it: the client service keeps traffic off sealed nodes; the active service selects the active node
+    template: templates/services.yaml
+    documentIndex: 1
+    asserts:
+      - equal: {path: 'spec.selector["openbao-sealed"]', value: "false"}
+  - it: active service
+    template: templates/services.yaml
+    documentIndex: 2
+    asserts:
+      - equal: {path: 'spec.selector["openbao-active"]', value: "true"}
+  - it: network policy admits peers, own jobs, and the consumers' namespaces on 8200 only
+    template: templates/networkpolicy.yaml
+    asserts:
+      - equal: {path: 'spec.policyTypes', value: [Ingress]}
+      - equal: {path: 'spec.ingress[0].ports', value: [{protocol: TCP, port: 8200}, {protocol: TCP, port: 8201}]}
+      - equal: {path: 'spec.ingress[1].ports', value: [{protocol: TCP, port: 8200}]}
+      - equal: {path: 'spec.ingress[2].from[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"]', value: krateo-system}
+      - equal: {path: 'spec.ingress[2].ports', value: [{protocol: TCP, port: 8200}]}
+  - it: no policy rendered when disabled
+    template: templates/networkpolicy.yaml
+    set: {networkPolicy.enabled: false}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: extra ingress by cidr is 8200 only
+    template: templates/networkpolicy.yaml
+    set: {networkPolicy.extraIngress: [{cidr: 10.0.0.0/24}]}
+    asserts:
+      - equal: {path: 'spec.ingress[3].from[0].ipBlock.cidr', value: 10.0.0.0/24}
+      - equal: {path: 'spec.ingress[3].ports', value: [{protocol: TCP, port: 8200}]}

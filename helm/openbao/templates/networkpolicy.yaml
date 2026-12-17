@@ -1,0 +1,49 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $ns := .Release.Namespace -}}
+{{- $allC := fromJsonArray (include "openbao.allConsumers" .) -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "openbao.fullname" . }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "openbao.serverSelector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    # peers: the raft cluster port and the API (retry_join, request forwarding)
+    - from:
+        - podSelector:
+            matchLabels: {{- include "openbao.serverSelector" . | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8200}
+        - {protocol: TCP, port: 8201}
+    # this chart's own jobs, same namespace, API only
+    - from:
+        - podSelector:
+            matchLabels: {{- include "openbao.clientLabels" . | nindent 14 }}
+            matchExpressions:
+              - {key: app.kubernetes.io/component, operator: In, values: [init, reconcile, status, snapshot, conformance]}
+      ports:
+        - {protocol: TCP, port: 8200}
+    {{- $nss := dict }}
+    {{- range $allC }}{{- if .ns }}{{- $_ := set $nss .ns true }}{{- end }}{{- end }}
+    {{- range .Values.networkPolicy.extraIngress }}{{- if .namespace }}{{- $_ := set $nss .namespace true }}{{- end }}{{- end }}
+    {{- range $n := keys $nss | sortAlpha }}
+    # clients in {{ $n }}: API only
+    - from:
+        - namespaceSelector:
+            matchLabels: {"kubernetes.io/metadata.name": {{ $n | quote }}}
+      ports:
+        - {protocol: TCP, port: 8200}
+    {{- end }}
+    {{- range .Values.networkPolicy.extraIngress }}
+    {{- if .cidr }}
+    - from:
+        - ipBlock: {cidr: {{ .cidr | quote }}}
+      ports:
+        - {protocol: TCP, port: 8200}
+    {{- end }}
+    {{- end }}
+{{- end }}

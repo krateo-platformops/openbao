@@ -1,0 +1,59 @@
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-reconcile
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.reconcile.backoffLimit }}
+  activeDeadlineSeconds: {{ add (int .Values.reconcile.waitTimeoutSeconds) 300 }}
+  template:
+    metadata:
+      labels:
+        {{- include "openbao.clientLabels" . | nindent 8 }}
+        app.kubernetes.io/component: reconcile
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "openbao.sa" (list . "reconciler") }}
+      {{- include "openbao.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: reconcile
+          image: {{ include "openbao.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [sh, /scripts/reconcile.sh]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: BAO_ADDR, value: {{ include "openbao.activeAddr" . | quote }}}
+            - {name: WAIT, value: {{ .Values.reconcile.waitTimeoutSeconds | quote }}}
+            - {name: PRUNE, value: {{ .Values.reconcile.prune | quote }}}
+            - {name: UNSEAL_MODE, value: {{ .Values.unseal.mode | quote }}}
+            - {name: TOKEN_TTL, value: {{ .Values.auth.kubernetes.tokenTtl | quote }}}
+            - {name: K8S_AUDIENCE, value: {{ .Values.auth.kubernetes.audience | quote }}}
+            - {name: HOME, value: /tmp}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: ops, mountPath: /ops, readOnly: true}
+            - {name: tls, mountPath: /openbao/tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
+        - {name: ops, configMap: {name: {{ $fn }}-ops}}
+        - name: tls
+          secret:
+            secretName: {{ include "openbao.tlsSecret" . }}
+            items: [{key: ca.crt, path: ca.crt}]
+        - {name: tmp, emptyDir: {}}
