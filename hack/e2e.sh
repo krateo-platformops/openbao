@@ -153,7 +153,14 @@ log "A: decrypting shares in-test"
 SHARES_A=()
 for i in 0 1 2 3 4; do
   ct=$(jq -r ".unseal_keys_b64[$i]" "$WORK/init-a.json")
-  SHARES_A+=("$(decrypt_b64 "$ct" | base64 | tr -d '\n')")
+  SHARES_A+=("$(decrypt_b64 "$ct")")
+done
+# log only the form of the decrypted share (length and character class), never its value
+for i in 0 1; do
+  v=${SHARES_A[$i]}
+  cls=other; case $v in *[!0-9a-f]*) ;; *) cls=hex;; esac
+  [ "$cls" = other ] && case $v in *[!A-Za-z0-9+/=]*) ;; *) cls=base64;; esac
+  log "A: decrypted share $i form: ${#v} chars, class $cls"
 done
 ROOT_A=$(decrypt_b64 "$(jq -r .root_token "$WORK/init-a.json")")
 case $ROOT_A in s.*|hvs.*) ;; *) fail "A: decrypted root token does not look like a token";; esac
