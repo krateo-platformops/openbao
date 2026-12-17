@@ -61,6 +61,8 @@ for i in 1 2 3 4 5; do
   k=$(gpg --export "e2e-$i@example.invalid" | base64 | tr -d '\n')
   PGP_YAML="$PGP_YAML    - $k"$'\n'
 done
+# The init output is ciphertext only, so showing its shape is safe and tells which field is not base64.
+describe_init() { jq -c 'with_entries(.value |= (if type=="array" then map(.[0:24]) elif type=="string" then .[0:24] else . end))' "$1"; }
 decrypt_b64() { printf '%s' "$1" | base64 -d | gpg --batch --quiet --pinentry-mode loopback --passphrase '' --decrypt; }
 
 common_values() { cat <<EOF
@@ -127,6 +129,7 @@ kubectl get cm openbao-init-output -n "$NS_A" -o jsonpath='{.data.init-output\.j
 jq -e '.unseal_keys_b64 | length == 5' "$WORK/init-a.json" >/dev/null || fail "A: expected 5 encrypted unseal shares"
 unsealed "$NS_A" openbao-0 && fail "A: pod 0 is unsealed before any human unsealed it"
 
+log "A: init output shape (ciphertext prefixes only): $(describe_init "$WORK/init-a.json")"
 log "A: decrypting shares in-test"
 SHARES_A=()
 for i in 0 1 2 3 4; do
