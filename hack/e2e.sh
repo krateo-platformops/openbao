@@ -83,7 +83,6 @@ for i in 1 2 3 4 5; do
   PGP_YAML="$PGP_YAML    - $k"$'\n'
 done
 # The init output is ciphertext only, so showing its shape is safe and tells which field is not base64.
-describe_init() { jq -c 'with_entries(.value |= (if type=="array" then map(.[0:24]) elif type=="string" then .[0:24] else . end))' "$1"; }
 decrypt_b64() { printf '%s' "$1" | base64 -d | gpg --batch --quiet --pinentry-mode loopback --passphrase '' --decrypt; }
 
 common_values() { cat <<EOF
