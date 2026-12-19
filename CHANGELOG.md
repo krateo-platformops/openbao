@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Third-party components are at their latest stable release, each pinned by version and digest: OpenBao 2.7.4 (was 2.7.3), the jobs' kubectl image alpine/k8s 1.37.4 (was 1.36.8), and, in the end-to-end gate, the kind node (Kubernetes 1.37.0) and cert-manager v1.22.0 (was v1.21.3).
 ### Added
 
 - First version of the `openbao` platform chart: OpenBao 2.7.3 as the platform's own key service.
