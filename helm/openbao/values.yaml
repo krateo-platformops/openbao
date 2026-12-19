@@ -3,12 +3,12 @@
 # Release/object name. Empty: the release name when it contains "openbao", otherwise "<release>-openbao".
 fullnameOverride: ""
 
-# The server image. OpenBao 2.7.3, pinned by tag AND digest (manifest list of quay.io/openbao/openbao:2.7.3).
+# The server image. OpenBao 2.7.4, pinned by tag AND digest (manifest list of quay.io/openbao/openbao:2.7.4).
 image:
   registry: quay.io
   repository: openbao/openbao
-  tag: "2.7.3"
-  digest: "sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9"
+  tag: "2.7.4"
+  digest: "sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908"
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -18,8 +18,8 @@ imagePullSecrets: []
 toolsImage:
   registry: mirror.gcr.io
   repository: alpine/k8s
-  tag: "1.36.8"
-  digest: "sha256:b8b23ddaa464e75889d71fcd8581d19bcad4d0b84d42ee7532afe2806031c034"
+  tag: "1.37.4"
+  digest: "sha256:cab28545efcaa712d0493994d01040683f625ee4db65aa43c37d8e666a65a887"
   pullPolicy: IfNotPresent
 
 # Raft voters. Odd and at least 3: HA is not optional, and there is no dev mode.

@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 CHART=$("$here/hack/stamp.sh")
 WORK=$(mktemp -d)
 export GNUPGHOME="$WORK/gnupg"; mkdir -m 700 "$GNUPGHOME"
-CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.3}
+CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.22.0}
 NS_A=bao-shamir; NS_B=bao-transit; NS_C=e2e-consumers
 log() { echo "[e2e $(date -u +%T)] $*"; }
 fail() { echo "[e2e] FAIL: $*" >&2; exit 1; }
