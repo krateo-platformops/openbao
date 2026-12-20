@@ -73,3 +73,77 @@ tests:
       - matchRegex: {path: 'data["init.sh"]', pattern: 'recovery-pgp-keys'}
       - matchRegex: {path: 'data["reconcile.sh"]', pattern: 'token revoke -self'}
       - matchRegex: {path: 'data["conformance.sh"]', pattern: 'PASS'}
+  - it: upsert is disabled on the transit mount by default, and the reconciler may only read and update that config
+    values: [../ci/values-shamir.yaml]
+    asserts:
+      - matchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'path "transit/config/keys" \{ capabilities = \["read", "update"\] \}'}
+      - notMatchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'sys/mounts/secret'}
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+  - it: the script sets disable_upsert and reads it back
+    values: [../ci/values-shamir.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 0
+    asserts:
+      - matchRegex: {path: 'data["reconcile.sh"]', pattern: 'write transit/config/keys disable_upsert="\$DISABLE_UPSERT"'}
+      - matchRegex: {path: 'data["reconcile.sh"]', pattern: 'read -field=disable_upsert transit/config/keys'}
+  - it: a missing capability fails with a message naming the path, the capability and the fix
+    values: [../ci/values-shamir.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 0
+    asserts:
+      - matchRegex: {path: 'data["reconcile.sh"]', pattern: 'MISSING CAPABILITY: update on transit/config/keys.*never widens its own policy.*bao policy write reconciler'}
+      - matchRegex: {path: 'data["reconcile.sh"]', pattern: 'MISSING CAPABILITY: create on sys/mounts/\$KV_MOUNT'}
+  - it: a consumer gets no list on transit/keys unless listKeys is set
+    values: [../ci/values-full.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "transit/keys" '}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'list'}
+  - it: listKeys true adds list on transit/keys and nothing else
+    values: [../ci/values-full.yaml]
+    set: {consumers: [{name: payload-crypto, serviceAccount: payload, namespace: apps, policy: {operations: [encrypt, decrypt], keys: [payload], listKeys: true}}]}
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "transit/keys" \{\n *capabilities = \["list"\]'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'transit/keys/\*|delete|sudo'}
+  - it: with kv off no KV mount rights and no KV paths are rendered
+    values: [../ci/values-full.yaml]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - notMatchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'sys/mounts/secret'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: '/data/|/metadata/'}
+  - it: kv on lets the reconciler manage only the KV mount, and a consumer gets exact data paths plus read-only metadata
+    values: [../ci/values-full.yaml]
+    set:
+      kv: {enabled: true}
+      consumers: [{name: payload-crypto, serviceAccount: payload, namespace: apps, policy: {operations: [encrypt, decrypt], keys: [payload], kv: [{path: store/kms/meta/payload, capabilities: [create, read, update]}]}}]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'path "sys/mounts/secret" \{ capabilities = \["create", "read", "update"\] \}'}
+      - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "secret/data/store/kms/meta/payload" \{\n *capabilities = \["create", "read", "update"\]'}
+      - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "secret/metadata/store/kms/meta/payload" \{\n *capabilities = \["read"\]'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: '\*|\+|delete|list|sudo'}
+  - it: kv capabilities are rendered as given (read only stays read only) on a custom mount
+    values: [../ci/values-full.yaml]
+    set:
+      kv: {enabled: true, mount: kvv2}
+      consumers: [{name: payload-crypto, serviceAccount: payload, namespace: apps, policy: {operations: [encrypt, decrypt], keys: [payload], kv: [{path: a/b, capabilities: [read]}]}}]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "kvv2/data/a/b" \{\n *capabilities = \["read"\]'}
+      - matchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'sys/mounts/kvv2'}
+  - it: the consumer policy still lands in the prune list (consumers.tsv) with kv paths
+    values: [../ci/values-full.yaml]
+    set:
+      kv: {enabled: true}
+      consumers: [{name: payload-crypto, serviceAccount: payload, namespace: apps, policy: {operations: [encrypt], keys: [payload], kv: [{path: a/b, capabilities: [read]}]}}]
+    template: templates/ops-configmaps.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: 'data["consumers.tsv"]', pattern: 'payload-crypto payload apps'}

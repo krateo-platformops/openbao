@@ -95,11 +95,26 @@ init:
   threshold: 3
   pgpPublicKeys:
 $PGP_YAML
+kv: {enabled: true}
 consumers:
   - name: audit-checkpoint-signer
     serviceAccount: audit-signer
     namespace: $NS_C
     policy: {operations: [sign], keys: [audit-checkpoint]}
+  # two identical object-store style consumers; only one asks for listKeys and for an exact KV path
+  - name: sse-plain
+    serviceAccount: sse-plain
+    namespace: $NS_C
+    policy: {operations: [encrypt, decrypt], keys: [sse-probe]}
+  - name: sse-full
+    serviceAccount: sse-full
+    namespace: $NS_C
+    policy:
+      operations: [encrypt, decrypt]
+      keys: [sse-probe]
+      listKeys: true
+      kv:
+        - {path: e2e/kms/meta/k1, capabilities: [create, read, update]}
 EOF
 }
 
@@ -140,6 +155,7 @@ transit:
   keys:
     - {name: audit-checkpoint, type: ed25519, exportable: false}
     - {name: platform-unseal, type: aes256-gcm96, exportable: false}
+    - {name: sse-probe, type: aes256-gcm96, exportable: false}
 networkPolicy:
   extraIngress: [{namespace: $NS_B}]
 EOF
@@ -207,6 +223,82 @@ bao_a policy read consumer-audit-checkpoint-signer | grep -q 'transit/sign/audit
 bao_a read auth/kubernetes/role/consumer-audit-checkpoint-signer >/dev/null || fail "A: consumer role missing"
 log "A: key, policy and role exist after the unseal, created by the periodic reconcile"
 
+# ---- A: transit upsert off, listKeys opt-in, exact-path KV (consumer tokens are minted with the reconciled
+# consumer-<name> policies; the login path itself is covered by helm test below)
+log "A: transit upsert is disabled on the mount and the mount flag reads back true"
+[ "$(bao_a read -field=disable_upsert transit/config/keys)" = true ] || fail "A: disable_upsert is not true on the transit mount"
+tok() { bao_a token create -orphan -policy="$1" -ttl=10m -field=token; }
+bao_t() { local t=$1; shift; bao_in "$NS_A" openbao-0 env "BAO_TOKEN=$t" bao "$@"; }
+msg=$(printf 'e2e' | base64)
+
+log "A: encrypt to a DELETED key must fail and must not re-create it, even for a token holding create"
+bao_a policy write e2e-creator - <<'EOF'
+path "transit/encrypt/*" { capabilities = ["create", "update"] }
+EOF
+CREATOR=$(tok e2e-creator)
+bao_a write -f transit/keys/e2e-upsert type=aes256-gcm96 >/dev/null
+bao_a write transit/keys/e2e-upsert/config deletion_allowed=true >/dev/null
+bao_a delete transit/keys/e2e-upsert >/dev/null
+bao_a read transit/keys/e2e-upsert >/dev/null 2>&1 && fail "A: the probe key still exists after delete"
+bao_t "$CREATOR" write -field=ciphertext transit/encrypt/e2e-upsert plaintext="$msg" >/dev/null 2>&1 \
+  && fail "A: encrypt to a deleted key succeeded with upsert disabled"
+bao_a read transit/keys/e2e-upsert >/dev/null 2>&1 && fail "A: encrypt re-created the deleted key"
+log "A: refused, and the key stayed deleted"
+log "A: planted control: with upsert switched on the same token DOES create the key (so the refusal above was the flag)"
+bao_a write transit/config/keys disable_upsert=false >/dev/null
+bao_t "$CREATOR" write -field=ciphertext transit/encrypt/e2e-upsert plaintext="$msg" >/dev/null 2>&1 || fail "A: control: encrypt did not upsert with the flag off"
+bao_a read transit/keys/e2e-upsert >/dev/null 2>&1 || fail "A: control: the key was not created by the encrypt"
+bao_a write transit/keys/e2e-upsert/config deletion_allowed=true >/dev/null
+bao_a delete transit/keys/e2e-upsert >/dev/null
+log "A: the next reconcile puts the flag back to true (drift repair)"
+kubectl delete job e2e-reconcile -n "$NS_A" --ignore-not-found
+kubectl create job e2e-reconcile --from=cronjob/openbao-reconcile -n "$NS_A"
+kubectl wait --for=condition=complete job/e2e-reconcile -n "$NS_A" --timeout=300s
+[ "$(bao_a read -field=disable_upsert transit/config/keys)" = true ] || fail "A: reconcile did not restore disable_upsert=true"
+bao_t "$CREATOR" write -field=ciphertext transit/encrypt/e2e-upsert plaintext="$msg" >/dev/null 2>&1 && fail "A: upsert works again after the reconcile"
+bao_a read transit/keys/e2e-upsert >/dev/null 2>&1 && fail "A: the key reappeared after the reconcile"
+bao_a token revoke "$CREATOR" >/dev/null
+log "A: an old reconciler policy (no transit/config/keys) fails with an explicit message naming path and capability"
+kubectl get cm openbao-ops -n "$NS_A" -o jsonpath='{.data.policy-reconciler\.hcl}' > "$WORK/reconciler-new.hcl"
+grep -v 'transit/config/keys' "$WORK/reconciler-new.hcl" | bao_a policy write reconciler - >/dev/null
+kubectl delete job e2e-reconcile-old -n "$NS_A" --ignore-not-found
+kubectl create job e2e-reconcile-old --from=cronjob/openbao-reconcile -n "$NS_A"
+retry 300 sh -c "kubectl get job e2e-reconcile-old -n $NS_A -o jsonpath='{.status.failed}' | grep -q ." || fail "A: reconcile did not fail under the old policy"
+kubectl logs -n "$NS_A" job/e2e-reconcile-old | grep -q 'MISSING CAPABILITY: update on transit/config/keys' || fail "A: no explicit missing-capability message"
+bao_a policy write reconciler - < "$WORK/reconciler-new.hcl" >/dev/null
+kubectl delete job e2e-reconcile-old -n "$NS_A"
+log "A: explicit message seen, policy restored"
+bao_a policy delete e2e-creator >/dev/null
+log "A: the declared key is still created by the reconciler through transit/keys/<name> (upsert off)"
+[ "$(bao_a read -field=type transit/keys/sse-probe)" = aes256-gcm96 ] || fail "A: sse-probe was not created with upsert disabled"
+
+log "A: listKeys works only for the consumer that sets it"
+FULL=$(tok consumer-sse-full); PLAIN=$(tok consumer-sse-plain)
+bao_t "$FULL" list transit/keys >/dev/null 2>&1 || fail "A: listKeys consumer cannot list key names"
+bao_t "$PLAIN" list transit/keys >/dev/null 2>&1 && fail "A: a consumer without listKeys can list key names"
+bao_t "$FULL" write -field=ciphertext transit/encrypt/sse-probe plaintext="$msg" >/dev/null || fail "A: the consumer cannot encrypt with its key"
+bao_t "$FULL" read transit/keys/platform-unseal >/dev/null 2>&1 && fail "A: listKeys consumer can read another key"
+log "A: list granted only when set, names only"
+
+log "A: the KV mount is a KV v2 engine and the consumer is held to its exact path"
+bao_a read -field=options sys/mounts/secret | grep -q 'version:2' || fail "A: secret/ is not KV v2"
+bao_t "$FULL" kv put -mount=secret e2e/kms/meta/k1 v=one >/dev/null || fail "A: the consumer cannot create its exact path"
+bao_t "$FULL" kv put -mount=secret e2e/kms/meta/k1 v=two >/dev/null || fail "A: the consumer cannot update its exact path"
+[ "$(bao_t "$FULL" kv get -mount=secret -field=v e2e/kms/meta/k1)" = two ] || fail "A: the consumer cannot read its exact path back"
+bao_t "$FULL" read secret/metadata/e2e/kms/meta/k1 >/dev/null || fail "A: the consumer cannot read its metadata"
+bao_t "$FULL" kv put -mount=secret e2e/kms/meta/k2 v=x >/dev/null 2>&1 && fail "A: the consumer wrote a SIBLING path"
+bao_t "$FULL" kv put -mount=secret e2e/kms/meta/k1/child v=x >/dev/null 2>&1 && fail "A: the consumer wrote a CHILD path"
+bao_t "$FULL" kv delete -mount=secret e2e/kms/meta/k1 >/dev/null 2>&1 && fail "A: the consumer deleted its path"
+bao_t "$FULL" kv metadata delete -mount=secret e2e/kms/meta/k1 >/dev/null 2>&1 && fail "A: the consumer deleted the metadata"
+bao_t "$FULL" write secret/metadata/e2e/kms/meta/k1 max_versions=1 >/dev/null 2>&1 && fail "A: the consumer wrote the metadata"
+bao_t "$FULL" list secret/metadata/e2e/kms/meta >/dev/null 2>&1 && fail "A: the consumer can list the KV tree"
+bao_t "$PLAIN" kv get -mount=secret e2e/kms/meta/k1 >/dev/null 2>&1 && fail "A: a consumer without kv can read the path"
+[ "$(bao_a kv get -mount=secret -field=v e2e/kms/meta/k1)" = two ] || fail "A: the value was changed by a refused call"
+bao_a kv get -mount=secret e2e/kms/meta/k2 >/dev/null 2>&1 && fail "A: the sibling path exists"
+log "A: exact path writable; sibling, child, delete, metadata write and list refused"
+for t in "$FULL" "$PLAIN"; do bao_a token revoke "$t" >/dev/null; done
+bao_a kv metadata delete -mount=secret e2e/kms/meta/k1 >/dev/null
+
 log "A: helm test (consumer sign/verify/tamper/refusals, outsider refused)"
 helm test openbao -n "$NS_A" --timeout 5m --logs | tee "$WORK/helm-test-a.log"
 grep -q 'PASS: sign and verify round trip' "$WORK/helm-test-a.log" || fail "A: consumer probe did not report its round trip"
@@ -231,6 +323,7 @@ kubectl create secret generic root-bao-ca -n "$NS_B" --from-file=ca.crt="$WORK/r
 transit:
   keys:
     - {name: audit-checkpoint, type: ed25519, exportable: false}
+    - {name: sse-probe, type: aes256-gcm96, exportable: false}
 unseal:
   mode: transit
   transit:

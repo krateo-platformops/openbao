@@ -4,7 +4,7 @@
 # short lived token scoped by policy `reconciler`. No root token exists anywhere; the token is revoked on exit.
 set -eu
 . /scripts/common.sh
-: "${BAO_ADDR:?}" "${WAIT:?}" "${PRUNE:?}" "${UNSEAL_MODE:?}"
+: "${BAO_ADDR:?}" "${WAIT:?}" "${PRUNE:?}" "${UNSEAL_MODE:?}" "${DISABLE_UPSERT:?}" "${KV_ENABLED:?}" "${KV_MOUNT:?}"
 export BAO_CACERT=/openbao/tls/ca.crt
 
 # Shamir: a sealed cluster has no active node, so the active Service has no endpoints. That is a wait for a
@@ -35,6 +35,25 @@ log "logged in as reconciler"
 
 # transit engine
 bao secrets list -format=json | grep -q '"transit/"' || bao secrets enable -path=transit transit
+
+# transit upsert: encrypt creates a missing key when the token may `create` on the path. Set the mount flag
+# explicitly on every run (true or false, so a values change is applied both ways) and verify by reading it back.
+bao write transit/config/keys disable_upsert="$DISABLE_UPSERT" >/dev/null \
+  || { log "MISSING CAPABILITY: update on transit/config/keys (policy reconciler). The reconciler never widens its own policy: an operator rewrites it once with: kubectl get cm <release>-ops -o jsonpath='{.data.policy-reconciler\\.hcl}' | bao policy write reconciler - (see CHANGELOG), or set transit.disableUpsert=false"; exit 1; }
+[ "$(bao read -field=disable_upsert transit/config/keys)" = "$DISABLE_UPSERT" ] || { log "transit disable_upsert is not $DISABLE_UPSERT after writing it"; exit 1; }
+log "transit disable_upsert=$DISABLE_UPSERT"
+
+# KV v2 engine for consumers' exact-path secrets: enable when absent, never adopt anything that is not KV v2
+if [ "$KV_ENABLED" = true ]; then
+  if have=$(bao read -field=type "sys/mounts/$KV_MOUNT" 2>/dev/null); then
+    [ "$have" = kv ] && bao read -field=options "sys/mounts/$KV_MOUNT" | grep -q 'version:2' \
+      || { log "mount $KV_MOUNT/ exists but is not a KV v2 engine: refusing to adopt it"; exit 1; }
+  else
+    bao secrets enable -path="$KV_MOUNT" -version=2 kv \
+      || { log "MISSING CAPABILITY: create on sys/mounts/$KV_MOUNT (policy reconciler). The reconciler never widens its own policy: an operator rewrites it once with: kubectl get cm <release>-ops -o jsonpath='{.data.policy-reconciler\\.hcl}' | bao policy write reconciler - (see CHANGELOG), or set kv.enabled=false"; exit 1; }
+    log "enabled KV v2 at $KV_MOUNT/"
+  fi
+fi
 
 # keys: create when absent, never change type or exportability, never delete
 while read -r name type period; do

@@ -133,17 +133,36 @@ init:
   waitTimeoutSeconds: 600
 
 transit:
+  # true: the reconciler sets disable_upsert on the transit mount (transit/config/keys) and reads it back. OpenBao's
+  # encrypt creates a missing key when the token may `create` on the path; with upsert disabled a deleted key stays
+  # deleted even under a mis-scoped token. Keys are still created by the reconciler through transit/keys/<name>.
+  disableUpsert: true
   keys: []
   # - name: audit-checkpoint
   #   type: ed25519                 # ed25519 signs, aes256-gcm96 encrypts
   #   exportable: false             # the only accepted value: keys never leave OpenBao
   #   rotationPeriod: 720h          # auto rotation; "0" disables
 
+# Optional KV v2 engine for consumers that need to keep a few exact secrets (see consumers[].policy.kv). Off by
+# default. The reconciler enables it at `mount` when absent and refuses to adopt a mount that is not KV v2.
+kv:
+  enabled: false
+  mount: secret
+
 consumers: []
 # - name: audit-checkpoint-signer
 #   serviceAccount: audit-signer
 #   namespace: krateo-system
 #   policy: {operations: [sign], keys: [audit-checkpoint]}
+# - name: object-store
+#   serviceAccount: store
+#   namespace: storage
+#   policy:
+#     operations: [encrypt, decrypt]
+#     keys: [store-sse]
+#     listKeys: false                 # true: also `list` on transit/keys (key NAMES only; for a client's startup check)
+#     kv:                             # needs kv.enabled; EXACT paths relative to the mount, no globs, no `..`
+#       - {path: store/kms/metadata/store-sse, capabilities: [create, read, update]}   # never delete or list
 
 auth:
   kubernetes:
