@@ -100,7 +100,7 @@ tests:
     documentIndex: 1
     asserts:
       - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "transit/keys" '}
-      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'list'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'capabilities = \[[^\]]*"list"'}
   - it: listKeys true adds list on transit/keys and nothing else
     values: [../ci/values-full.yaml]
     set: {consumers: [{name: payload-crypto, serviceAccount: payload, namespace: apps, policy: {operations: [encrypt, decrypt], keys: [payload], listKeys: true}}]}
@@ -108,7 +108,8 @@ tests:
     documentIndex: 1
     asserts:
       - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "transit/keys" \{\n *capabilities = \["list"\]'}
-      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'transit/keys/\*|delete|sudo'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "[^"\n]*[*+]'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'capabilities = \[[^\]]*"(delete|sudo|create)"'}
   - it: with kv off no KV mount rights and no KV paths are rendered
     values: [../ci/values-full.yaml]
     template: templates/ops-configmaps.yaml
@@ -127,7 +128,10 @@ tests:
       - matchRegex: {path: 'data["policy-reconciler.hcl"]', pattern: 'path "sys/mounts/secret" \{ capabilities = \["create", "read", "update"\] \}'}
       - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "secret/data/store/kms/meta/payload" \{\n *capabilities = \["create", "read", "update"\]'}
       - matchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "secret/metadata/store/kms/meta/payload" \{\n *capabilities = \["read"\]'}
-      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: '\*|\+|delete|list|sudo'}
+      # anchored to path and capabilities lines, so a comment can neither break nor satisfy these
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "[^"\n]*[*+]'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'capabilities = \[[^\]]*"(delete|list|sudo|patch)"'}
+      - notMatchRegex: {path: 'data["policy-consumer-payload-crypto.hcl"]', pattern: 'path "secret/metadata/[^"]*" \{\n *capabilities = \[[^\]]*"(create|update)"'}
   - it: kv capabilities are rendered as given (read only stays read only) on a custom mount
     values: [../ci/values-full.yaml]
     set:
