@@ -22,6 +22,15 @@ toolsImage:
   digest: "sha256:cab28545efcaa712d0493994d01040683f625ee4db65aa43c37d8e666a65a887"
   pullPolicy: IfNotPresent
 
+# openssl with a shell, used only by the optional KMIP certificate request (unseal.kmip.csr). Pulled through the
+# public Docker Hub mirror; the e2e job proves the image has `sh` and openssl.
+opensslImage:
+  registry: mirror.gcr.io
+  repository: alpine/openssl
+  tag: "3.5.10"
+  digest: "sha256:72ac6c059a033219aa3360ed623af5f77e875f03e8ed652c6a122b40c940e272"
+  pullPolicy: IfNotPresent
+
 # Raft voters. Odd and at least 3: HA is not optional, and there is no dev mode.
 replicas: 3
 
@@ -139,6 +148,16 @@ unseal:
     # The status job reads ONLY the certificate file and writes its notAfter and days left into the status ConfigMap;
     # it fails (the Job, never the servers) when fewer than warnDays days are left.
     clientCertificate: {warnDays: 30}
+    # Optional two phase request for the client certificate, so the PRIVATE KEY is created inside the cluster and nobody
+    # ever sees it. enabled=true with no certificate: ONLY a one-time Job and its RBAC render (no OpenBao server). The Job
+    # creates the Secret clientSecretRef.name (private key only, never printed) and publishes the certificate request in
+    # the ConfigMap <clientSecretRef.name>-csr (public). Sign it with your KMIP service, then run the second phase with the
+    # PUBLIC certificate: helm upgrade ... --set-file unseal.kmip.csr.certificate=cert.pem (see README, "Request the client certificate").
+    csr:
+      enabled: false
+      certificate: ""         # PEM of the signed certificate (public). Checked against the request before it is used.
+      keyType: ecdsa-p256     # ecdsa-p256, ecdsa-p384, rsa-2048, rsa-3072, rsa-4096
+      subject: {commonName: "", organization: ""}   # empty commonName: "<fullname>-kmip-client"
     caSecretRef: {name: "", key: ca.crt}          # optional: CA of the server certificate, from a Secret ...
     caConfigMapRef: {name: "", key: ca.crt}       # ... or from a ConfigMap (not both)
     serverName: ""

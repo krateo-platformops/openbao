@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- if .Values.init.enabled }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
@@ -79,4 +80,5 @@ spec:
         # memory backed: the (encrypted) output never touches a node disk
         - {name: out, emptyDir: {medium: Memory}}
         - {name: tmp, emptyDir: {}}
+{{- end }}
 {{- end }}

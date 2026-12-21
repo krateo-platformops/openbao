@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- if .Values.kmsPlugin.enabled }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
@@ -109,5 +110,6 @@ spec:
           hostPath: {path: {{ $k.socketDir }}, type: DirectoryOrCreate}
         - name: ca
           hostPath: {path: {{ dir $k.caCertPath }}, type: Directory}
+{{- end }}
 {{- end }}
 {{- end }}

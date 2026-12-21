@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- if .Values.podDisruptionBudget.enabled }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -9,4 +10,5 @@ spec:
   maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
   selector:
     matchLabels: {{- include "openbao.serverSelector" . | nindent 6 }}
+{{- end }}
 {{- end }}

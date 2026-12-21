@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- if .Values.networkPolicy.enabled }}
 {{- $ns := .Release.Namespace -}}
 {{- $allC := fromJsonArray (include "openbao.allConsumers" .) -}}
@@ -99,5 +100,6 @@ spec:
         - {protocol: TCP, port: {{ . }}}
         {{- end }}
     {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

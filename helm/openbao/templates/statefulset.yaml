@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 {{- $plugin := include "openbao.sealPlugin" . -}}
@@ -141,3 +142,4 @@ spec:
         {{- end }}
         resources:
           requests: {storage: {{ .Values.storage.size }}}
+{{- end }}

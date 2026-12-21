@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 # Headless: stable per-pod names for raft peers and for the init job (publishes not ready addresses).
@@ -42,3 +43,4 @@ spec:
     openbao-active: "true"
   ports:
     - {name: https, port: 8200, targetPort: 8200, appProtocol: https}
+{{- end }}

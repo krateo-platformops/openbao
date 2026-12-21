@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 {{- $cm := .Values.tls.certManager -}}
@@ -38,3 +39,4 @@ spec:
     {{- range $cm.extraDnsNames }}
     - {{ . }}
     {{- end }}
+{{- end }}

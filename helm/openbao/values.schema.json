@@ -85,6 +85,34 @@
         }
       }
     },
+    "opensslImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^$|^sha256:[a-f0-9]{64}$"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
     "replicas": {
       "type": "integer",
       "enum": [
@@ -641,6 +669,43 @@
                   "type": "integer",
                   "minimum": 1,
                   "description": "The status job fails when fewer days than this are left on the client certificate."
+                }
+              }
+            },
+            "csr": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Two phase request for the client certificate: the private key is created inside the cluster and never leaves it. enabled without certificate renders only the request Job; with the signed (public) certificate it renders the platform and a hook that checks and installs it.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "certificate": {
+                  "type": "string",
+                  "description": "PEM of the signed client certificate (public). Never a private key."
+                },
+                "keyType": {
+                  "enum": [
+                    "ecdsa-p256",
+                    "ecdsa-p384",
+                    "rsa-2048",
+                    "rsa-3072",
+                    "rsa-4096"
+                  ]
+                },
+                "subject": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "commonName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._ -]{0,64}$"
+                    },
+                    "organization": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._ -]{0,64}$"
+                    }
+                  }
                 }
               }
             }

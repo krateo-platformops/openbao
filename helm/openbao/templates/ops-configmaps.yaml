@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 {{- $keys := fromJsonArray (include "openbao.allKeys" .) -}}
@@ -96,4 +97,5 @@ data:
   {{- range $i, $k := .Values.init.pgpPublicKeys }}
   key-{{ printf "%02d" $i }}: {{ $k | quote }}
   {{- end }}
+{{- end }}
 {{- end }}
