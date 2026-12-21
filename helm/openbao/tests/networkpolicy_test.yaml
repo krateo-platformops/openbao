@@ -1,0 +1,48 @@
+suite: NetworkPolicy egress for the seal
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/networkpolicy.yaml]
+tests:
+  - it: egress is not restricted by default (Ingress only)
+    values: [../ci/values-kmip.yaml]
+    asserts:
+      - equal: {path: spec.policyTypes, value: [Ingress]}
+      - notExists: {path: spec.egress}
+  - it: with egress on, the KMIP port from the endpoint is admitted to any destination when kmipTo is empty
+    values: [../ci/values-kmip.yaml]
+    set: {networkPolicy.egress.enabled: true}
+    asserts:
+      - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+      - contains: {path: spec.egress, content: {ports: [{protocol: TCP, port: 5696}]}}
+      - contains: {path: spec.egress, content: {ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]}}
+  - it: kmipTo limits the KMIP port to a cidr or a namespace
+    values: [../ci/values-kmip.yaml]
+    set:
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.kmipTo: [{cidr: 10.20.0.0/24}, {namespace: kmip}]
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to: [{ipBlock: {cidr: 10.20.0.0/24}}, {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kmip}}}]
+            ports: [{protocol: TCP, port: 5696}]
+  - it: the port follows the endpoint
+    values: [../ci/values-kmip.yaml]
+    set:
+      networkPolicy.egress.enabled: true
+      unseal.kmip.endpoint: "[fd00::5]:9999"
+    asserts:
+      - contains: {path: spec.egress, content: {ports: [{protocol: TCP, port: 9999}]}}
+  - it: extra egress is rendered for other modes
+    values: [../ci/values-shamir.yaml]
+    set:
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.extra: [{cidr: 10.0.0.5/32, ports: [443, 8443]}]
+    asserts:
+      - contains:
+          path: spec.egress
+          content: {to: [{ipBlock: {cidr: 10.0.0.5/32}}], ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 8443}]}
+  - it: no KMIP rule outside mode kmip
+    values: [../ci/values-shamir.yaml]
+    set: {networkPolicy.egress.enabled: true}
+    asserts:
+      - notContains: {path: spec.egress, content: {ports: [{protocol: TCP, port: 5696}]}}

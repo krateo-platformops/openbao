@@ -1,0 +1,76 @@
+suite: unseal.mode kmip, the built-in KMIP seal
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml, templates/statefulset.yaml, templates/status-cronjob.yaml]
+values: [../ci/values-kmip.yaml]
+tests:
+  - it: renders the exact seal stanza and no plugin (the KMIP seal is built into OpenBao)
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: 'data["config.hcl"]'
+          pattern: '\nseal "kmip" \{\n  endpoint    = "kmip.example.internal:5696"\n  kms_key_id  = "1"\n  client_cert = "/openbao/unseal/kmip/client/tls.crt"\n  client_key  = "/openbao/unseal/kmip/client/tls.key"\n  ca_cert     = "/openbao/unseal/kmip/ca/ca.crt"\n  server_name = "kmip.example.internal"\n  timeout     = 20\n  encrypt_alg = "AES_GCM"\n  tls12_ciphers = "TLS_RSA_WITH_AES_128_CBC_SHA256"\n\}\n$'
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'plugin'}
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'BEGIN|password|token'}
+  - it: optional settings are left out when unset, so OpenBao's own defaults apply
+    template: templates/configmap.yaml
+    set:
+      unseal.kmip.caSecretRef: {name: "", key: ""}
+      unseal.kmip.serverName: ""
+      unseal.kmip.timeout: 0
+      unseal.kmip.encryptAlg: ""
+      unseal.kmip.tls12Ciphers: ""
+    asserts:
+      - matchRegex:
+          path: 'data["config.hcl"]'
+          pattern: '\nseal "kmip" \{\n  endpoint    = "kmip.example.internal:5696"\n  kms_key_id  = "1"\n  client_cert = "/openbao/unseal/kmip/client/tls.crt"\n  client_key  = "/openbao/unseal/kmip/client/tls.key"\n\}\n$'
+  - it: the client certificate and key are mounted from the referenced Secret, never env, never inline
+    template: templates/statefulset.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: unseal-kmip-client, secret: {secretName: kmip-client, defaultMode: 288}}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: unseal-kmip-ca, secret: {secretName: kmip-server-ca, defaultMode: 292}}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: unseal-kmip-client, mountPath: /openbao/unseal/kmip/client, readOnly: true}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BAO_KMIP_CLIENT_KEY}
+          any: true
+      - notExists: {path: 'spec.template.spec.containers[0].volumeMounts[?(@.name=="plugins")]'}
+  - it: a CA from a ConfigMap is mounted as a ConfigMap volume
+    set:
+      unseal.kmip.caSecretRef: {name: "", key: ""}
+      unseal.kmip.caConfigMapRef: {name: kmip-ca, key: root.pem}
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: unseal-kmip-ca, configMap: {name: kmip-ca, defaultMode: 292}}
+        template: templates/statefulset.yaml
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'ca_cert     = "/openbao/unseal/kmip/ca/root.pem"'}
+        template: templates/configmap.yaml
+  - it: custom Secret key names are followed in the stanza
+    template: templates/configmap.yaml
+    set:
+      unseal.kmip.clientSecretRef: {name: kmip-client, certKey: client.pem, keyKey: client.key}
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'client_cert = "/openbao/unseal/kmip/client/client.pem"\n +client_key  = "/openbao/unseal/kmip/client/client.key"'}
+  - it: the status job gets the certificate file only (no private key) and the warning threshold
+    template: templates/status-cronjob.yaml
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          content: {name: kmip-cert, secret: {secretName: kmip-client, items: [{key: tls.crt, path: tls.crt}]}}
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: KMIP_CERT_FILE, value: /openbao/kmip-cert/tls.crt}}
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: KMIP_WARN_DAYS, value: "30"}}
+      - notMatchRegex: {path: 'spec.jobTemplate.spec.template.spec.volumes[0].secret.items[0].key', pattern: 'key$'}
+  - it: warnDays and the certificate key name are configurable
+    template: templates/status-cronjob.yaml
+    set:
+      unseal.kmip.clientCertificate.warnDays: 14
+      unseal.kmip.clientSecretRef: {name: kmip-client, certKey: client.pem, keyKey: client.key}
+    asserts:
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: KMIP_WARN_DAYS, value: "14"}}
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.volumes', content: {name: kmip-cert, secret: {secretName: kmip-client, items: [{key: client.pem, path: client.pem}]}}}

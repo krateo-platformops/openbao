@@ -1,0 +1,45 @@
+suite: unseal.mode custom, a generic seal
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml, templates/statefulset.yaml]
+values: [../ci/values-custom.yaml]
+tests:
+  - it: renders the exact stanza (settings sorted, secret files by path) and the plugin like the other modes
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: 'data["config.hcl"]'
+          pattern: '\nseal "examplekms" \{\n  endpoint = "kms.example.internal:443"\n  key_name = "openbao-unseal"\n  client_key = "/openbao/unseal/custom/0/tls.key"\n\}\n$'
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'plugin "kms" "examplekms" \{\n *image = "ghcr.io/example/openbao-plugin-kms-example:v1.0.0@sha256:0{64}"'}
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'plugin_auto_download = true'}
+  - it: a plugin command is rendered as command
+    template: templates/configmap.yaml
+    set:
+      unseal.custom.plugin: {image: "", command: openbao-plugin-kms-example}
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'plugin "kms" "examplekms" \{\n *command = "openbao-plugin-kms-example"'}
+  - it: without a plugin reference nothing about plugins is rendered
+    template: templates/configmap.yaml
+    set:
+      unseal.custom.plugin: {image: "", command: ""}
+    asserts:
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'plugin'}
+  - it: Secret references become a mounted file and a secretKeyRef env, never a value
+    template: templates/statefulset.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EXAMPLEKMS_TOKEN, valueFrom: {secretKeyRef: {name: example-kms-token, key: token}}}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: unseal-custom-0, secret: {secretName: example-kms-client, defaultMode: 288, items: [{key: tls.key, path: tls.key}]}}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: unseal-custom-0, mountPath: /openbao/unseal/custom/0, readOnly: true}
+  - it: allows plain names that merely contain a word like token (a label is not a token)
+    set: {unseal.custom.settings.token_label: hsm0}
+    asserts: [{matchRegex: {path: 'data["config.hcl"]', pattern: 'token_label = "hsm0"'}}]
+    template: templates/configmap.yaml
+  - it: refuses a setting given both literally and as a Secret file
+    set: {unseal.custom.settings.client_cert: a}
+    asserts: [{notFailedTemplate: {}}]
+    template: templates/configmap.yaml

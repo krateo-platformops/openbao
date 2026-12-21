@@ -1,0 +1,70 @@
+suite: an empty credential reference is refused unless the platform identity is chosen explicitly
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml, templates/backup-cronjob.yaml]
+tests:
+  - it: gcpckms with neither workload identity nor a Secret is refused
+    values: [../ci/values-gcpckms.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.gcpckms.gcpServiceAccount: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.gcpckms: no credential given.*ambientIdentity=true'}}]
+  - it: gcpckms with an explicit ambientIdentity renders, as before
+    values: [../ci/values-gcpckms.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.gcpckms.gcpServiceAccount: "", unseal.gcpckms.ambientIdentity: true}
+    asserts: [{matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "gcpckms"'}}]
+  - it: gcpckms with a credential Secret renders
+    values: [../ci/values-gcpckms.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.gcpckms.gcpServiceAccount: "", unseal.gcpckms.credentialsSecretRef: {name: gcp-creds, key: key.json}}
+    asserts: [{matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "gcpckms"'}}]
+  - it: awskms with neither a role nor a Secret is refused
+    values: [../ci/values-awskms.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.awskms.roleArn: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.awskms: no credential given.*ambientIdentity=true'}}]
+  - it: awskms with an explicit ambientIdentity renders
+    values: [../ci/values-awskms.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.awskms.roleArn: "", unseal.awskms.ambientIdentity: true}
+    asserts: [{matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "awskms"'}}]
+  - it: awskms with a credential Secret renders
+    values: [../ci/values-awskms.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.awskms.roleArn: "", unseal.awskms.credentialsSecretRef.name: aws-creds}
+    asserts: [{matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "awskms"'}}]
+  - it: azurekeyvault with neither a client id nor a Secret is refused
+    values: [../ci/values-azurekeyvault.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.azurekeyvault.clientId: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.azurekeyvault: no credential given.*ambientIdentity=true'}}]
+  - it: azurekeyvault with an explicit ambientIdentity renders
+    values: [../ci/values-azurekeyvault.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.azurekeyvault.clientId: "", unseal.azurekeyvault.ambientIdentity: true}
+    asserts: [{matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "azurekeyvault"'}}]
+  - it: azurekeyvault with a client secret Secret renders
+    values: [../ci/values-azurekeyvault.yaml]
+    template: templates/configmap.yaml
+    set: {unseal.azurekeyvault.clientId: "", unseal.azurekeyvault.clientSecretRef: {name: az, key: secret}}
+    asserts: [{matchRegex: {path: 'data["config.hcl"]', pattern: 'seal "azurekeyvault"'}}]
+  - it: backup with a credential Secret renders
+    values: [../ci/values-shamir.yaml]
+    template: templates/backup-cronjob.yaml
+    documentIndex: 1
+    set: {backup.enabled: true, backup.s3: {host: s3.example, bucket: b, uri: "s3://b/x", credentialsSecretName: s3-creds}}
+    asserts: [{isKind: {of: CronJob}}]
+  - it: backup with a role annotation on the snapshot ServiceAccount counts as explicit
+    values: [../ci/values-shamir.yaml]
+    template: templates/backup-cronjob.yaml
+    documentIndex: 1
+    set:
+      backup.enabled: true
+      backup.s3: {host: s3.example, bucket: b, uri: "s3://b/x"}
+      backup.serviceAccountAnnotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/bao-backup"}
+    asserts: [{isKind: {of: CronJob}}]
+  - it: backup with an explicit ambientIdentity renders (today's behaviour)
+    values: [../ci/values-shamir.yaml]
+    template: templates/backup-cronjob.yaml
+    documentIndex: 1
+    set: {backup.enabled: true, backup.s3: {host: s3.example, bucket: b, uri: "s3://b/x", ambientIdentity: true}}
+    asserts: [{isKind: {of: CronJob}}]

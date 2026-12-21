@@ -1,0 +1,24 @@
+# Any KMIP 1.2+ key service: the client certificate and key come from an existing Secret (here a cert-manager one),
+# the CA from a ConfigMap or a Secret. Create and activate the wrapping key on the KMIP server first.
+tls:
+  certManager:
+    issuerRef: {name: platform-ca, kind: ClusterIssuer}
+unseal:
+  mode: kmip
+  kmip:
+    endpoint: kmip.example.internal:5696
+    kmsKeyId: "<id of the active AES-256 key on the KMIP server>"
+    clientSecretRef: {name: openbao-kmip-client}            # keys tls.crt and tls.key
+    caConfigMapRef: {name: kmip-server-ca, key: ca.crt}
+    serverName: kmip.example.internal
+    # encryptAlg: AES_GCM                                     # default
+    # tls12Ciphers: TLS_RSA_WITH_AES_128_CBC_SHA256           # PyKMIP needs this one
+# Optional: restrict egress of the server pods; the KMIP port comes from the endpoint.
+networkPolicy:
+  egress:
+    enabled: false
+    kmipTo: [{cidr: 10.20.0.0/24}]
+init:
+  shares: 5
+  threshold: 3
+  pgpPublicKeys: []   # one base64 public key per share

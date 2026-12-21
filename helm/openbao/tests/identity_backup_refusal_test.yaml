@@ -1,0 +1,8 @@
+suite: "backup without a credential reference is refused unless explicit"
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml]
+tests:
+  - it: backup with no credential Secret, no role annotation and no explicit choice is refused
+    values: [../ci/values-shamir.yaml]
+    set: {backup.enabled: true, backup.s3: {host: s3.example, bucket: b, uri: "s3://b/x"}}
+    asserts: [{failedTemplate: {errorPattern: 'backup.s3: no credential given.*backup.s3.ambientIdentity=true'}}]

@@ -298,7 +298,9 @@
             "azurekeyvault",
             "pkcs11",
             "shamir",
-            "transit"
+            "transit",
+            "kmip",
+            "custom"
           ]
         },
         "shamir": {
@@ -351,6 +353,10 @@
                   "pattern": "^[A-Za-z0-9._-]*$"
                 }
               }
+            },
+            "ambientIdentity": {
+              "type": "boolean",
+              "description": "Explicit choice of the identity the platform gives the pod (node or pod default credentials) when no workload identity value and no credential Secret is set. Without it an empty credential reference is refused at render."
             }
           }
         },
@@ -399,6 +405,10 @@
                   "pattern": "^[A-Za-z0-9._-]*$"
                 }
               }
+            },
+            "ambientIdentity": {
+              "type": "boolean",
+              "description": "Explicit choice of the identity the platform gives the pod (node or pod default credentials) when no workload identity value and no credential Secret is set. Without it an empty credential reference is refused at render."
             }
           }
         },
@@ -447,6 +457,10 @@
                   "pattern": "^[A-Za-z0-9._-]*$"
                 }
               }
+            },
+            "ambientIdentity": {
+              "type": "boolean",
+              "description": "Explicit choice of the identity the platform gives the pod (node or pod default credentials) when no workload identity value and no credential Secret is set. Without it an empty credential reference is refused at render."
             }
           }
         },
@@ -536,6 +550,188 @@
                 },
                 "key": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "kmip": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Built-in KMIP seal (OpenBao 2.7 compiles it in; no plugin). Any KMIP 1.2+ server with Encrypt/Decrypt. Credentials only by Secret reference.",
+          "properties": {
+            "endpoint": {
+              "type": "string",
+              "pattern": "^$|^(\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9.-]+):[0-9]{1,5}$",
+              "description": "host:port of the KMIP server. Required."
+            },
+            "kmsKeyId": {
+              "type": "string",
+              "description": "Unique identifier of the active wrapping key on the KMIP server (AES key, or the RSA private key). Required."
+            },
+            "clientSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Existing Secret holding the client certificate and its private key (a kubernetes.io/tls Secret works). Required.",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "certKey": {
+                  "type": "string"
+                },
+                "keyKey": {
+                  "type": "string"
+                }
+              }
+            },
+            "caSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Optional: Secret key holding the CA that signed the server certificate.",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              }
+            },
+            "caConfigMapRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Optional alternative to caSecretRef: ConfigMap key holding the CA (public).",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              }
+            },
+            "serverName": {
+              "type": "string"
+            },
+            "timeout": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "KMIP operation timeout in seconds; 0 leaves OpenBao's default (10)."
+            },
+            "encryptAlg": {
+              "enum": [
+                "",
+                "AES_GCM",
+                "RSA_OAEP_SHA256",
+                "RSA_OAEP_SHA384",
+                "RSA_OAEP_SHA512"
+              ],
+              "description": "Empty leaves OpenBao's default (AES_GCM)."
+            },
+            "tls12Ciphers": {
+              "type": "string",
+              "description": "Comma separated TLS 1.2 cipher suite names; empty leaves Go's defaults."
+            },
+            "clientCertificate": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "warnDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "The status job fails when fewer days than this are left on the client certificate."
+                }
+              }
+            }
+          }
+        },
+        "custom": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Generic seal for any type OpenBao knows (built in or by plugin) that has no typed block. Plain settings, Secret references, optional plugin.",
+          "properties": {
+            "type": {
+              "type": "string",
+              "pattern": "^$|^[a-z][a-z0-9_-]*$",
+              "description": "Seal type name, the label of the seal stanza. Required."
+            },
+            "settings": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Plain string settings of the seal stanza. Names that look like credentials are refused; use secretFiles or secretEnv."
+            },
+            "secretFiles": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "setting",
+                  "secretName",
+                  "key"
+                ],
+                "properties": {
+                  "setting": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$"
+                  },
+                  "secretName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "description": "Each entry mounts one Secret key as a file and sets the seal setting to its path."
+            },
+            "secretEnv": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "secretName",
+                  "key"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[A-Z_][A-Z0-9_]*$"
+                  },
+                  "secretName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "description": "Each entry exposes one Secret key to the server as an environment variable."
+            },
+            "plugin": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "properties": {
+                "image": {
+                  "type": "string",
+                  "pattern": "^$|^[^@\\s]+@sha256:[a-f0-9]{64}$"
+                },
+                "command": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]*$"
                 }
               }
             }
@@ -844,6 +1040,82 @@
               }
             ]
           }
+        },
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Off by default: the server pods then have no egress restriction. Enabled: egress of the server pods is limited to DNS, the peers, the Kubernetes API (443, 6443) and what is listed here.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "kmipTo": {
+              "type": "array",
+              "description": "Where the KMIP endpoint may be (unseal.mode kmip). Empty: any destination on the endpoint's port.",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "namespace"
+                    ],
+                    "properties": {
+                      "namespace": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                        "maxLength": 63
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "cidr"
+                    ],
+                    "properties": {
+                      "cidr": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F:.]+/[0-9]+$"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "extra": {
+              "type": "array",
+              "description": "Further egress, for example a transit seal address, a plugin registry or a PKCS#11 network HSM.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ports"
+                ],
+                "properties": {
+                  "cidr": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F:.]+/[0-9]+$"
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "maxLength": 63
+                  },
+                  "ports": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -914,6 +1186,10 @@
             },
             "credentialsSecretName": {
               "type": "string"
+            },
+            "ambientIdentity": {
+              "type": "boolean",
+              "description": "Explicit choice of the identity the platform gives the snapshot pod when neither credentialsSecretName nor backup.serviceAccountAnnotations is set."
             }
           }
         }

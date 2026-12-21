@@ -63,11 +63,25 @@ spec:
                 - {name: KMS_MODE, value: {{ if not .Values.kmsPlugin.enabled }}disabled{{ else if .Values.kmsPlugin.daemonSet.enabled }}daemonset{{ else }}external{{ end }}}
                 - {name: KMS_DS, value: {{ printf "%s-kms-plugin" $fn | quote }}}
                 - {name: HOME, value: /tmp}
+                {{- if eq .Values.unseal.mode "kmip" }}
+                - {name: KMIP_CERT_FILE, value: /openbao/kmip-cert/{{ .Values.unseal.kmip.clientSecretRef.certKey }}}
+                - {name: KMIP_WARN_DAYS, value: {{ .Values.unseal.kmip.clientCertificate.warnDays | quote }}}
+                {{- end }}
               volumeMounts:
                 - {name: scripts, mountPath: /scripts, readOnly: true}
                 - {name: out, mountPath: /out}
                 - {name: tmp, mountPath: /tmp}
+                {{- if eq .Values.unseal.mode "kmip" }}
+                - {name: kmip-cert, mountPath: /openbao/kmip-cert, readOnly: true}
+                {{- end }}
           volumes:
+            {{- if eq .Values.unseal.mode "kmip" }}
+            # the certificate only: the private key of the Secret is not projected into this pod
+            - name: kmip-cert
+              secret:
+                secretName: {{ .Values.unseal.kmip.clientSecretRef.name | quote }}
+                items: [{key: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}, path: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}}]
+            {{- end }}
             - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
             - name: tls
               secret:

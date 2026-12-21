@@ -1,0 +1,41 @@
+suite: "unseal.mode custom, render-time refusals"
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml]
+values: [../ci/values-custom.yaml]
+tests:
+  - it: refuses a missing type, naming the key
+    set: {unseal.custom.type: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.custom.type is required'}}]
+  - it: refuses a type that has its own mode (that mode's rules would be bypassed)
+    set: {unseal.custom.type: awskms}
+    asserts: [{failedTemplate: {errorPattern: 'has its own typed mode: set unseal.mode=awskms'}}]
+  - it: refuses a plugin given as image and command
+    set: {unseal.custom.plugin.command: x}
+    asserts: [{failedTemplate: {errorPattern: 'set image OR command'}}]
+  - it: refuses a literal credential by setting name
+    set: {unseal.custom.settings.client_secret: abc}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.custom.settings.client_secret looks like a credential'}}]
+  - it: refuses a literal private key by setting name
+    set: {unseal.custom.settings.client_key: /x}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.custom.settings.client_key looks like a credential'}}]
+  - it: refuses a literal password and a bare token by name
+    set: {unseal.custom.settings.password: abc}
+    asserts: [{failedTemplate: {errorPattern: 'settings.password looks like a credential'}}]
+  - it: refuses key material or a token under an innocent name
+    set: {unseal.custom.settings.blob: "-----BEGIN EC PRIVATE KEY-----"}
+    asserts: [{failedTemplate: {errorPattern: 'settings.blob holds what looks like key material or a token'}}]
+  - it: refuses the same setting in settings and secretFiles
+    set:
+      unseal.custom.secretFiles: [{setting: key_name, secretName: s, key: k}]
+    asserts: [{failedTemplate: {errorPattern: '"key_name" is set both in settings and in secretFiles'}}]
+  - it: refuses an env name the chart sets itself
+    set:
+      unseal.custom.secretEnv: [{name: BAO_ADDR, secretName: s, key: k}]
+    asserts: [{failedTemplate: {errorPattern: 'BAO_ADDR is set by the chart'}}]
+  - it: refuses a Secret reference without a key (closed schema)
+    set:
+      unseal.custom.secretEnv: [{name: X_Y, secretName: s}]
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a non string setting
+    set: {unseal.custom.settings.timeout: 5}
+    asserts: [{failedTemplate: {}}]

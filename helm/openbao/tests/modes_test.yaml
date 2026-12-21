@@ -1,6 +1,6 @@
 suite: every unseal mode renders its own profile and nothing of the others
 release: {name: openbao, namespace: krateo-system}
-templates: [templates/configmap.yaml, templates/serviceaccounts.yaml, templates/statefulset.yaml]
+templates: [templates/configmap.yaml, templates/serviceaccounts.yaml, templates/statefulset.yaml, templates/status-cronjob.yaml]
 tests:
   - it: shamir has no seal stanza and no plugin
     values: [../ci/values-shamir.yaml]
@@ -76,3 +76,8 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: BAO_TOKEN}
           any: true
+  - it: other modes give the status job no certificate volume
+    values: [../ci/values-transit.yaml]
+    template: templates/status-cronjob.yaml
+    asserts:
+      - notContains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: KMIP_WARN_DAYS}, any: true}

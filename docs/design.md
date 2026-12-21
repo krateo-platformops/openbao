@@ -16,7 +16,7 @@ Not in scope: a secrets (KV) engine, human SSO, multi-cluster replication, dev m
 | Root key (sealed storage) | Disk or PVC theft | Raft data is encrypted by the barrier; the barrier key is wrapped by the seal. A stolen PVC is useless without the seal (KMS/HSM/transit key, or the Shamir shares). |
 | Recovery / unseal shares | Leak through Kubernetes or logs | `bao operator init` PGP-encrypts every share to a public key supplied as a value. Only ciphertext is written, to a ConfigMap. No Secret is rendered by the chart; scripts never echo, trace or store plaintext (tested). |
 | Root token | Persisted, then stolen | With auto-unseal it exists only in a shell variable of the init Job, is used to create the chart's own auth roles, and is revoked on exit. With Shamir it is PGP-encrypted to the first key and the Job never sees it. |
-| Cloud credentials | Created or stored by the chart | The chart creates none. Workload identity annotations on the ServiceAccount, or `*SecretRef` references to Secrets you manage. |
+| Cloud credentials | Created or stored by the chart, or silently inherited from the node | The chart creates none. Workload identity annotations on the ServiceAccount, or `*SecretRef` references to Secrets you manage. A provider mode (and the S3 backup) with neither is refused at render: using the identity the platform happens to give the pod needs its own explicit value (`ambientIdentity: true`). |
 | Reconciler / status / backup identities | Privilege creep | One ServiceAccount and one OpenBao role each, 10-15 minute tokens, policies as narrow as the work: the reconciler cannot delete a key, cannot touch policies or roles that are not `consumer-*`, cannot enable auth methods, and has no Kubernetes permissions. |
 | Network | Lateral reach to 8200/8201 | NetworkPolicy admits peers (8200, 8201), this chart's own jobs, and the namespaces of declared consumers and `networkPolicy.extraIngress` (8200 only). |
 | Transport | Eavesdropping, impersonation | API TLS 1.2+ from a cert-manager certificate (auto-reloaded on rotation); peers join over it with the issuer CA. The raft cluster port 8201 is always mutually authenticated with certificates OpenBao generates itself. |
@@ -35,6 +35,8 @@ compromised cloud IAM that can use the seal key. Both are the trust anchor of th
 | `azurekeyvault` | AKS, Azure VMs | workload identity (`clientId`) or a Secret key with the client secret | plugin; get/wrap/unwrap key permissions |
 | `pkcs11` | On-prem or bare metal with an HSM | PIN from a Secret reference | plugin (or an HSM-enabled image), the HSM client library in the pod (`extraVolumes`), device access |
 | `transit` | Anywhere a second, already-trusted OpenBao exists (a root of trust) | token from a Secret reference | the other OpenBao reachable over HTTPS; its token only needs encrypt/decrypt on one transit key |
+| `kmip` | Any key service that speaks KMIP 1.2+ with Encrypt/Decrypt (HSMs, vendor and open source key managers) | client certificate and key from a Secret reference | the KMIP server reachable on its port (`networkPolicy.egress` if you restrict egress); an active AES (or RSA) key created on it beforehand. Built into OpenBao 2.7: no plugin |
+| `custom` | Any seal type that has no typed block above | plain settings, Secret references mounted as files or env, optional plugin | what that seal needs; the chart only renders the stanza, mounts and env |
 | `shamir` | Air-gapped, evaluation, or until a better root exists | none | a human to unseal every node after every restart; no automatic recovery from node loss |
 
 Auto-unseal modes make a restarted node available on its own. `shamir` does not: treat it as the weakest profile.
@@ -42,8 +44,72 @@ Auto-unseal modes make a restarted node available on its own. `shamir` does not:
 **Seal plugins.** From OpenBao 2.7 the vendor seals (`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`) are no longer in the
 standalone binary and are shipped as KMS plugins from `openbao-plugins`. The chart therefore requires, for those four
 modes, either `plugin.image` (an OCI reference **pinned by digest**; OpenBao downloads and verifies it at start, which
-needs egress to the registry) or `plugin.command` (a binary already in your own image). `transit` and `shamir` are
+needs egress to the registry) or `plugin.command` (a binary already in your own image). `transit`, `kmip` and `shamir` are
 built in. The chart pins no plugin digest itself: pick a release of the plugin you trust and put its digest in values.
+
+**KMIP.** `unseal.mode: kmip` renders OpenBao's built-in `seal "kmip"`. Evidence for the pinned image (`image.tag`
+2.7.4): in the OpenBao source at tag `v2.7.4`, `internal/helper/kmsplugin/wrapper.go` registers three built-in wrappers
+(`kmip`, `static`, `transit`) from `github.com/openbao/go-kms-wrapping/wrappers/kmip/v2` v2.2.0 (`go.mod`), and the
+2.7.x documentation page for the kmip seal states "This mechanism is built into OpenBao and does not require an
+external KMS provider plugin". The stanza keys the chart renders are the ones that wrapper reads from its config map
+(`kms_key_id`, `endpoint`, `ca_cert`, `client_cert`, `client_key`, `server_name`, `timeout`, `encrypt_alg`, `tls12_ciphers`).
+The mapping to values:
+
+| Value | Stanza key | Notes |
+| --- | --- | --- |
+| `endpoint` | `endpoint` | `host:port`, required |
+| `kmsKeyId` | `kms_key_id` | id of the **active** AES key (or RSA private key), required; OpenBao never creates key material |
+| `clientSecretRef.{name,certKey,keyKey}` | `client_cert`, `client_key` | Secret mounted read-only as files under `/openbao/unseal/kmip/client/`; a `kubernetes.io/tls` Secret fits (defaults `tls.crt`, `tls.key`) |
+| `caSecretRef.{name,key}` or `caConfigMapRef.{name,key}` | `ca_cert` | optional, not both; mounted under `/openbao/unseal/kmip/ca/` |
+| `serverName` | `server_name` | optional |
+| `timeout` | `timeout` | seconds, omitted when `0` (OpenBao's default is 10) |
+| `encryptAlg` | `encrypt_alg` | `AES_GCM` (OpenBao's default), `RSA_OAEP_SHA256/384/512`; omitted when empty |
+| `tls12Ciphers` | `tls12_ciphers` | comma separated; omitted when empty |
+
+The KMIP server must support protocol 1.2, 1.3 or 1.4 and Encrypt/Decrypt. OpenBao documents only PyKMIP and OVHcloud's KMS
+as tested; for PyKMIP only `AES_GCM` works and the TLS 1.2 cipher `TLS_RSA_WITH_AES_128_CBC_SHA256` must be allowed with
+`tls12Ciphers` (the e2e gate does exactly this). The environment variables OpenBao also reads (`BAO_KMIP_*`) take
+precedence over the stanza, so do not set them through `extraEnv` unless you mean to override the values.
+
+*Client certificate rotation.* The chart renders no Secret and does not restart anything: the **operator** does. The
+certificate and key files are handed to the KMIP client when the seal is configured, which happens when a pod starts
+(and on every unseal after a restart), so treat a rotated certificate as picked up only by a restarted pod. Order:
+(1) issue the new certificate and make the KMIP server trust it **before** removing trust in the old one;
+(2) update the referenced Secret (cert-manager does this by itself on renewal; the kubelet refreshes the mounted files);
+(3) restart the pods one at a time and let each unseal before the next: `kubectl rollout restart statefulset/<fullname>`
+rolls them in order under the PodDisruptionBudget, and a controller that restarts workloads on Secret change (which you
+run) also works. A pod restarted after the old certificate expired, or before the server trusts the new one, stays sealed;
+that is why the old certificate must remain valid until the rollout has finished. The same restart applies to a changed
+`kmsKeyId` (key rotation on the KMIP server: keep old key versions enabled, they still decrypt older data).
+
+*Expiry visibility.* In mode `kmip` the status Job mounts only the certificate key of the client Secret (`certKey`, the private
+key is not projected into that pod), writes `kmipClientCertNotAfter` and `kmipClientCertDaysLeft` into the status
+ConfigMap, and then **fails the Job** when fewer than `unseal.kmip.clientCertificate.warnDays` (default 30) days are left,
+with a message that names the expiry date. That failure shows as a failed Job and in the Job's logs; it never touches the
+servers, and a healthy unsealed OpenBao keeps serving. An expired certificate matters at the next restart: a pod that
+restarts cannot unseal, so renew and roll before the date. Rotation order, as above: replace the Secret (cert-manager does it
+on renewal), then restart one pod at a time and check each unseals before the next; the old certificate must stay valid
+until all pods have restarted. The e2e gate rotates the certificate and rolls the pods this way.
+
+*Outage.* A restarted pod unseals only while the KMIP server is reachable and the key is active. While the server is down
+a restarted pod stays sealed or fails to start (the e2e gate's negative control asserts that no pod unseals), and it comes
+back by itself once the server returns. Already unsealed pods keep serving.
+
+**Custom seals.** `unseal.mode: custom` renders `seal "<custom.type>" { ... }` from `custom.settings` (plain strings,
+sorted), plus one line per `custom.secretFiles` entry (the setting points at the mounted file of that Secret key), exposes
+`custom.secretEnv` entries as `secretKeyRef` environment variables, and declares the seal plugin like the other modes when
+`custom.plugin.image` (digest pinned) or `custom.plugin.command` is set. The chart refuses: a missing type; a type that has
+its own mode (so the typed rules cannot be bypassed); a setting whose name looks like a credential (secret, password,
+credential, private, access key, api key, client key, or ending in `_token`, `_pin`, `_key`) or whose value contains a
+private key or token; a setting given both literally and as a Secret file; an environment name the chart sets itself. A
+credential-looking setting that is really a file path is expressed with `secretFiles`.
+
+**Explicit identity.** A provider mode with an empty credential reference used to fall back silently to the identity the
+platform gives the pod. It is now refused at render unless one of these is set: `gcpckms` `gcpServiceAccount` or
+`credentialsSecretRef.name`; `awskms` `roleArn` or `credentialsSecretRef.name`; `azurekeyvault` `clientId` or
+`clientSecretRef.name`; or, to choose the platform identity deliberately, `ambientIdentity: true` on that mode. The S3
+backup follows the same rule through `backup.s3.credentialsSecretName`, `backup.serviceAccountAnnotations` or
+`backup.s3.ambientIdentity: true`.
 
 ## What is hosting specific, and what is not
 
@@ -203,6 +269,7 @@ The CronJob `<release>-status` (every 5 minutes by default) writes the ConfigMap
 | `sealedPods`, `unreachablePods` | counts |
 | `raftPeers` | members of the raft configuration (needs the `status` role; `unknown` before bootstrap) |
 | `transitKeys` | comma-separated key names |
+| `kmipClientCertNotAfter`, `kmipClientCertDaysLeft` | mode `kmip` only: when the client certificate expires and whole days left (`-1` expired, `unknown` unreadable), read from the certificate file only |
 | `kmsPluginReady` | `disabled`; `unmanaged` for static pods (not observable from here); `true`/`false` for the DaemonSet |
 | `updatedAt` | UTC timestamp |
 
@@ -253,8 +320,12 @@ manage).
 
 `networkPolicy.enabled` (default `true`) selects the server pods and admits ingress only from: server pods (8200, 8201);
 this chart's own job pods in the release namespace (8200); the namespaces of declared consumers and of
-`networkPolicy.extraIngress[].namespace` (8200); and `extraIngress[].cidr` blocks (8200). Egress is not restricted. It
-needs a CNI that enforces NetworkPolicy; on one that does not, the policy is silently inert.
+`networkPolicy.extraIngress[].namespace` (8200); and `extraIngress[].cidr` blocks (8200). Egress is not restricted unless
+`networkPolicy.egress.enabled` is `true`; then the server pods may reach DNS, their peers (8200, 8201), the Kubernetes API
+(443, 6443), the KMIP endpoint's port in mode `kmip` (taken from `unseal.kmip.endpoint`, towards `egress.kmipTo` cidrs or
+namespaces, any destination when that list is empty) and whatever `egress.extra` lists (`{cidr|namespace, ports}`: a transit
+seal address, a plugin registry, a network HSM). Turning egress on is a restriction you own: list every destination your
+seal and plugins need. It needs a CNI that enforces NetworkPolicy; on one that does not, the policy is silently inert.
 
 ## Backup
 
@@ -280,9 +351,13 @@ seal key, so back the seal key up by the provider's means too. Test a restore be
 `hack/e2e.sh` (run by `.github/workflows/e2e.yaml` on a 3-worker kind cluster) is the real gate. It generates throwaway
 PGP keys, then: (A) installs the `shamir` mode, decrypts the shares in-test, unseals, runs the documented bootstrap, reconciles and
 runs `helm test`; (B) installs a second release in `transit` mode sealed by A's transit engine, deletes all three pods and requires
-them to return unsealed with no human, runs `helm test` and checks `openbao-status`; (C) scans every Secret of both namespaces for
+them to return unsealed with no human, runs `helm test` and checks `openbao-status`; (C) scans every Secret of the three namespaces for
 shares and tokens, proving the detector on a planted Secret first; (D) checks the init-output ConfigMaps hold only PGP ciphertext
-that opens only with the test private keys; (E) checks the CA ConfigMap in the consumer namespace. It is what settles the PGP file
+that opens only with the test private keys; (K) installs a third release in `kmip` mode against a PyKMIP server run in the cluster with certificates issued by the test CA
+(test-only; PyKMIP and its interpreter image are pinned in the script, never in the chart), creates the wrapping key on it,
+requires init and auto-unseal, runs the `helm test` sign and verify round trip, deletes all pods and requires them to unseal,
+then takes the KMIP server down and requires that no pod unseals for 90 seconds, and requires that they unseal once it is back;
+(E) checks the CA ConfigMap in the consumer namespace. It is what settles the PGP file
 format accepted by `-pgp-keys` and that the kubectl image has a shell.
 
 Until that gate has run green once, treat the chart as unproven on a cluster. Still outside it: the cloud seals

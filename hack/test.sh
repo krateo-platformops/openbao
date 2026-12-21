@@ -5,7 +5,7 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 c=$("$here/hack/stamp.sh")
 out=$(mktemp -d)
-fixtures="shamir gcpckms awskms azurekeyvault pkcs11 transit full"
+fixtures="shamir gcpckms awskms azurekeyvault pkcs11 transit kmip custom full"
 
 echo "== helm lint (every fixture)"
 for f in $fixtures; do helm lint "$c" -f "$c/ci/values-$f.yaml" </dev/null | grep -E 'ERROR|chart\(s\)'; done
@@ -39,3 +39,9 @@ if grep -nE 'set -x|set -o xtrace|echo[^|]*\$(out|root|BAO_TOKEN|t)\b|printf[^|]
 
 echo "== helm unittest"
 helm unittest "$c" </dev/null
+
+echo "== KMIP client certificate expiry check"
+sh "$here/hack/test-certcheck.sh"
+
+echo "== mutation proof (every seal rule is killed by disabling it)"
+sh "$here/hack/mutation-proof.sh"

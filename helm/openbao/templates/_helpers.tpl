@@ -62,10 +62,23 @@ https://{{ include "openbao.fullname" $root }}-{{ $i }}.{{ include "openbao.full
 {{- printf "%s-%s" (include "openbao.fullname" $root) $role -}}
 {{- end -}}
 
-{{/* The seal plugin name for the chosen mode, or empty when the seal is built in (shamir, transit). */}}
+{{/* The seal plugin name for the chosen mode, or empty when the seal is built in (shamir, transit, kmip) or a custom seal without plugin. */}}
 {{- define "openbao.sealPlugin" -}}
 {{- $m := .Values.unseal.mode -}}
-{{- if has $m (list "gcpckms" "awskms" "azurekeyvault" "pkcs11") -}}{{ $m }}{{- end -}}
+{{- if has $m (list "gcpckms" "awskms" "azurekeyvault" "pkcs11") -}}{{ $m }}
+{{- else if and (eq $m "custom") (or .Values.unseal.custom.plugin.image .Values.unseal.custom.plugin.command) -}}{{ .Values.unseal.custom.type }}
+{{- end -}}
+{{- end -}}
+
+{{/* The plugin block (image, command) of the chosen mode as JSON; only meaningful when openbao.sealPlugin is not empty. */}}
+{{- define "openbao.sealPluginSpec" -}}
+{{- $m := .Values.unseal.mode -}}
+{{- toJson (index .Values.unseal $m).plugin -}}
+{{- end -}}
+
+{{/* Setting names that look like credentials: refused in unseal.custom.settings, which only holds plain text. */}}
+{{- define "openbao.credentialLikeName" -}}
+(?i)(secret|passw|credential|private|access_?key|api_?key|client_?key|(^|_)(token|pin|key|jwt|auth)$)
 {{- end -}}
 
 {{/*
@@ -116,6 +129,52 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- $p := (index .Values.unseal $mode).plugin -}}
 {{- if and (not $p.image) (not $p.command) -}}{{ fail (printf "unseal.%s.plugin: OpenBao 2.7 ships this seal as a plugin; set plugin.image (digest pinned) or plugin.command (binary in your own image)" $mode) }}{{- end -}}
 {{- if and $p.image $p.command -}}{{ fail (printf "unseal.%s.plugin: set image OR command, not both" $mode) }}{{- end -}}
+{{- end -}}
+{{- if eq $mode "gcpckms" -}}
+{{- $u := .Values.unseal.gcpckms -}}
+{{- if not (or $u.credentialsSecretRef.name $u.gcpServiceAccount $u.ambientIdentity) -}}{{ fail "unseal.gcpckms: no credential given. Set gcpServiceAccount (workload identity) or credentialsSecretRef.name (an existing Secret), or choose the platform identity explicitly with ambientIdentity=true" }}{{- end -}}
+{{- end -}}
+{{- if eq $mode "awskms" -}}
+{{- $u := .Values.unseal.awskms -}}
+{{- if not (or $u.credentialsSecretRef.name $u.roleArn $u.ambientIdentity) -}}{{ fail "unseal.awskms: no credential given. Set roleArn (IRSA) or credentialsSecretRef.name (an existing Secret), or choose the platform identity explicitly with ambientIdentity=true" }}{{- end -}}
+{{- end -}}
+{{- if eq $mode "azurekeyvault" -}}
+{{- $u := .Values.unseal.azurekeyvault -}}
+{{- if not (or $u.clientSecretRef.name $u.clientId $u.ambientIdentity) -}}{{ fail "unseal.azurekeyvault: no credential given. Set clientId (workload identity) or clientSecretRef.name (an existing Secret), or choose the platform identity explicitly with ambientIdentity=true" }}{{- end -}}
+{{- end -}}
+{{- if .Values.backup.enabled -}}
+{{- $s3 := .Values.backup.s3 -}}
+{{- if not (or $s3.credentialsSecretName .Values.backup.serviceAccountAnnotations $s3.ambientIdentity) -}}{{ fail "backup.s3: no credential given. Set credentialsSecretName (an existing Secret), or backup.serviceAccountAnnotations (a role for the snapshot ServiceAccount), or choose the platform identity explicitly with backup.s3.ambientIdentity=true" }}{{- end -}}
+{{- end -}}
+{{- if eq $mode "kmip" -}}
+{{- $u := .Values.unseal.kmip -}}
+{{- if not $u.endpoint -}}{{ fail "unseal.kmip.endpoint is required (host:port of the KMIP server)" }}{{- end -}}
+{{- if not $u.kmsKeyId -}}{{ fail "unseal.kmip.kmsKeyId is required (id of the active wrapping key on the KMIP server)" }}{{- end -}}
+{{- if not $u.clientSecretRef.name -}}{{ fail "unseal.kmip.clientSecretRef.name is required: the client certificate and key come from an existing Secret" }}{{- end -}}
+{{- if not (and $u.clientSecretRef.certKey $u.clientSecretRef.keyKey) -}}{{ fail "unseal.kmip.clientSecretRef.certKey and keyKey must name the Secret keys of the certificate and the private key" }}{{- end -}}
+{{- if and $u.caSecretRef.name $u.caConfigMapRef.name -}}{{ fail "unseal.kmip: set caSecretRef OR caConfigMapRef, not both" }}{{- end -}}
+{{- if and $u.caSecretRef.name (not $u.caSecretRef.key) -}}{{ fail "unseal.kmip.caSecretRef.key is required with caSecretRef.name" }}{{- end -}}
+{{- if and $u.caConfigMapRef.name (not $u.caConfigMapRef.key) -}}{{ fail "unseal.kmip.caConfigMapRef.key is required with caConfigMapRef.name" }}{{- end -}}
+{{- end -}}
+{{- if eq $mode "custom" -}}
+{{- $u := .Values.unseal.custom -}}
+{{- if not $u.type -}}{{ fail "unseal.custom.type is required (the seal type, for example the name OpenBao documents for it)" }}{{- end -}}
+{{- if has $u.type (list "gcpckms" "awskms" "azurekeyvault" "pkcs11" "transit" "kmip" "shamir") -}}{{ fail (printf "unseal.custom.type %q has its own typed mode: set unseal.mode=%s" $u.type $u.type) }}{{- end -}}
+{{- if and $u.plugin.image $u.plugin.command -}}{{ fail "unseal.custom.plugin: set image OR command, not both" }}{{- end -}}
+{{- $set := dict -}}
+{{- range $k, $v := $u.settings -}}
+{{- if regexMatch (include "openbao.credentialLikeName" $) $k -}}{{ fail (printf "unseal.custom.settings.%s looks like a credential: plain settings never hold credentials. Reference a Secret instead with unseal.custom.secretFiles (mounted file) or unseal.custom.secretEnv (environment variable)" $k) }}{{- end -}}
+{{- if regexMatch "(?i)BEGIN [A-Z ]*PRIVATE KEY|^(hvs|s)\\.[A-Za-z0-9]{20,}" (toString $v) -}}{{ fail (printf "unseal.custom.settings.%s holds what looks like key material or a token: reference a Secret instead (secretFiles or secretEnv)" $k) }}{{- end -}}
+{{- $_ := set $set $k true -}}
+{{- end -}}
+{{- range $u.secretFiles -}}
+{{- if hasKey $set .setting -}}{{ fail (printf "unseal.custom: %q is set both in settings and in secretFiles" .setting) }}{{- end -}}
+{{- $_ := set $set .setting true -}}
+{{- end -}}
+{{- $reserved := list "POD_NAME" "HOME" "BAO_K8S_POD_NAME" "BAO_K8S_NAMESPACE" "BAO_RAFT_NODE_ID" "BAO_API_ADDR" "BAO_CLUSTER_ADDR" "BAO_ADDR" "BAO_CACERT" -}}
+{{- range $u.secretEnv -}}
+{{- if has .name $reserved -}}{{ fail (printf "unseal.custom.secretEnv: %s is set by the chart" .name) }}{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if eq $mode "pkcs11" -}}
 {{- if and (not .Values.unseal.pkcs11.tokenLabel) (not .Values.unseal.pkcs11.slot) -}}{{ fail "unseal.pkcs11: set tokenLabel or slot" }}{{- end -}}
