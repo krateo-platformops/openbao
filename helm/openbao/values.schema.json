@@ -370,7 +370,7 @@
             "plugin": {
               "type": "object",
               "additionalProperties": false,
-              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "description": "Seal plugin: image (digest pinned) or command.",
               "properties": {
                 "image": {
                   "type": "string",
@@ -384,7 +384,7 @@
             },
             "ambientIdentity": {
               "type": "boolean",
-              "description": "Explicit choice of the identity the platform gives the pod (node or pod default credentials) when no workload identity value and no credential Secret is set. Without it an empty credential reference is refused at render."
+              "description": "true: use the identity the platform gives the pod; refused otherwise."
             }
           }
         },
@@ -422,7 +422,7 @@
             "plugin": {
               "type": "object",
               "additionalProperties": false,
-              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "description": "Seal plugin: image (digest pinned) or command.",
               "properties": {
                 "image": {
                   "type": "string",
@@ -436,7 +436,7 @@
             },
             "ambientIdentity": {
               "type": "boolean",
-              "description": "Explicit choice of the identity the platform gives the pod (node or pod default credentials) when no workload identity value and no credential Secret is set. Without it an empty credential reference is refused at render."
+              "description": "true: use the identity the platform gives the pod; refused otherwise."
             }
           }
         },
@@ -474,7 +474,7 @@
             "plugin": {
               "type": "object",
               "additionalProperties": false,
-              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "description": "Seal plugin: image (digest pinned) or command.",
               "properties": {
                 "image": {
                   "type": "string",
@@ -488,7 +488,7 @@
             },
             "ambientIdentity": {
               "type": "boolean",
-              "description": "Explicit choice of the identity the platform gives the pod (node or pod default credentials) when no workload identity value and no credential Secret is set. Without it an empty credential reference is refused at render."
+              "description": "true: use the identity the platform gives the pod; refused otherwise."
             }
           }
         },
@@ -523,7 +523,7 @@
             "plugin": {
               "type": "object",
               "additionalProperties": false,
-              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "description": "Seal plugin: image (digest pinned) or command.",
               "properties": {
                 "image": {
                   "type": "string",
@@ -586,21 +586,21 @@
         "kmip": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Built-in KMIP seal (OpenBao 2.7 compiles it in; no plugin). Any KMIP 1.2+ server with Encrypt/Decrypt. Credentials only by Secret reference.",
+          "description": "Built-in KMIP seal (OpenBao 2.7 compiles it in; no plugin).",
           "properties": {
             "endpoint": {
               "type": "string",
               "pattern": "^$|^(\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9.-]+):[0-9]{1,5}$",
-              "description": "host:port of the KMIP server. Required."
+              "description": "host:port of the KMIP server."
             },
             "kmsKeyId": {
               "type": "string",
-              "description": "Unique identifier of the active wrapping key on the KMIP server (AES key, or the RSA private key). Required."
+              "description": "Unique identifier of the active wrapping key on the KMIP server (AES key, or the RSA private key)."
             },
             "clientSecretRef": {
               "type": "object",
               "additionalProperties": false,
-              "description": "Existing Secret holding the client certificate and its private key (a kubernetes.io/tls Secret works). Required.",
+              "description": "Existing Secret holding the client certificate and its private key (a kubernetes.io/tls Secret works).",
               "properties": {
                 "name": {
                   "type": "string"
@@ -675,14 +675,14 @@
             "csr": {
               "type": "object",
               "additionalProperties": false,
-              "description": "Two phase request for the client certificate: the private key is created inside the cluster and never leaves it. enabled without certificate renders only the request Job; with the signed (public) certificate it renders the platform and a hook that checks and installs it.",
+              "description": "Two phase request for the client certificate; the key is created in the cluster and never leaves it.",
               "properties": {
                 "enabled": {
                   "type": "boolean"
                 },
                 "certificate": {
                   "type": "string",
-                  "description": "PEM of the signed client certificate (public). Never a private key."
+                  "description": "PEM of the signed client certificate (public)."
                 },
                 "keyType": {
                   "enum": [
@@ -714,12 +714,12 @@
         "custom": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Generic seal for any type OpenBao knows (built in or by plugin) that has no typed block. Plain settings, Secret references, optional plugin.",
+          "description": "Generic seal for any type OpenBao knows (built in or by plugin) that has no typed block.",
           "properties": {
             "type": {
               "type": "string",
               "pattern": "^$|^[a-z][a-z0-9_-]*$",
-              "description": "Seal type name, the label of the seal stanza. Required."
+              "description": "Seal type name, the label of the seal stanza."
             },
             "settings": {
               "type": "object",
@@ -729,7 +729,7 @@
               "additionalProperties": {
                 "type": "string"
               },
-              "description": "Plain string settings of the seal stanza. Names that look like credentials are refused; use secretFiles or secretEnv."
+              "description": "Plain string settings of the seal stanza."
             },
             "secretFiles": {
               "type": "array",
@@ -788,7 +788,7 @@
             "plugin": {
               "type": "object",
               "additionalProperties": false,
-              "description": "How the seal plugin is provided (OpenBao 2.7 ships vendor seals as plugins). image: OCI reference pinned by digest (downloaded at start); command: a binary already present in a custom image.",
+              "description": "Seal plugin: image (digest pinned) or command.",
               "properties": {
                 "image": {
                   "type": "string",
@@ -1109,14 +1109,14 @@
         "egress": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Off by default: the server pods then have no egress restriction. Enabled: egress of the server pods is limited to DNS, the peers, the Kubernetes API (443, 6443) and what is listed here.",
+          "description": "Off by default: the server pods then have no egress restriction.",
           "properties": {
             "enabled": {
               "type": "boolean"
             },
             "kmipTo": {
               "type": "array",
-              "description": "Where the KMIP endpoint may be (unseal.mode kmip). Empty: any destination on the endpoint's port.",
+              "description": "Where the KMIP endpoint may be (unseal.mode kmip).",
               "items": {
                 "oneOf": [
                   {
@@ -1258,7 +1258,7 @@
             },
             "ambientIdentity": {
               "type": "boolean",
-              "description": "Explicit choice of the identity the platform gives the snapshot pod when neither credentialsSecretName nor backup.serviceAccountAnnotations is set."
+              "description": "true: use the identity the platform gives the snapshot pod; refused otherwise."
             }
           }
         }

@@ -55,6 +55,35 @@ gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 
 `values.schema.json` is closed (`additionalProperties: false`): an unknown or misspelt key is refused.
 
+## For a platform installer: the fields to declare for `unseal.mode: kmip`
+
+| Path | Type | Required | Note |
+| --- | --- | --- | --- |
+| `tls.certManager.issuerRef.name` | string | yes | cert-manager issuer for the API certificate |
+| `init.pgpPublicKeys` | list of base64 strings | yes | exactly `init.shares` (default 5) keys |
+| `unseal.mode` | `kmip` | yes | |
+| `unseal.kmip.endpoint` | string `host:port` | yes | the KMIP server |
+| `unseal.kmip.kmsKeyId` | string | yes | id of the active wrapping key on the KMIP server |
+| `unseal.kmip.clientSecretRef.name` | string | yes | Secret with `tls.crt` and `tls.key` (see below for how it is created) |
+| `unseal.kmip.caSecretRef` or `caConfigMapRef` | `{name, key}` | no | CA of the server certificate; not both |
+| `unseal.kmip.csr.enabled` | bool | no | create the client key in the cluster (two phases) |
+| `unseal.kmip.csr.certificate` | PEM string | phase 2 | the signed, public certificate |
+| `unseal.kmip.clientCertificate.warnDays` | int | no | default 30 |
+
+Every other `unseal.kmip` key (`serverName`, `timeout`, `encryptAlg`, `tls12Ciphers`, `certKey`, `keyKey`) is optional.
+
+```yaml
+tls: {certManager: {issuerRef: {name: platform-ca, kind: ClusterIssuer}}}
+init: {pgpPublicKeys: [<base64 key 1>, <base64 key 2>, <base64 key 3>, <base64 key 4>, <base64 key 5>]}
+unseal:
+  mode: kmip
+  kmip:
+    endpoint: kmip.example.internal:5696
+    kmsKeyId: "<key id>"
+    clientSecretRef: {name: openbao-kmip-client}
+    caConfigMapRef: {name: kmip-server-ca, key: ca.crt}
+```
+
 ## Request the KMIP client certificate in the cluster
 
 Some KMIP services sign the client certificate from a certificate request, so the private key never has to leave you. With
