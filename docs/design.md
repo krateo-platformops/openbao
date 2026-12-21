@@ -82,6 +82,15 @@ run) also works. A pod restarted after the old certificate expired, or before th
 that is why the old certificate must remain valid until the rollout has finished. The same restart applies to a changed
 `kmsKeyId` (key rotation on the KMIP server: keep old key versions enabled, they still decrypt older data).
 
+*Expiry visibility.* In mode `kmip` the status Job mounts only the certificate key of the client Secret (`certKey`, the private
+key is not projected into that pod), writes `kmipClientCertNotAfter` and `kmipClientCertDaysLeft` into the status
+ConfigMap, and then **fails the Job** when fewer than `unseal.kmip.clientCertificate.warnDays` (default 30) days are left,
+with a message that names the expiry date. That failure shows as a failed Job and in the Job's logs; it never touches the
+servers, and a healthy unsealed OpenBao keeps serving. An expired certificate matters at the next restart: a pod that
+restarts cannot unseal, so renew and roll before the date. Rotation order, as above: replace the Secret (cert-manager does it
+on renewal), then restart one pod at a time and check each unseals before the next; the old certificate must stay valid
+until all pods have restarted. The e2e gate rotates the certificate and rolls the pods this way.
+
 *Outage.* A restarted pod unseals only while the KMIP server is reachable and the key is active. While the server is down
 a restarted pod stays sealed or fails to start (the e2e gate's negative control asserts that no pod unseals), and it comes
 back by itself once the server returns. Already unsealed pods keep serving.
@@ -260,6 +269,7 @@ The CronJob `<release>-status` (every 5 minutes by default) writes the ConfigMap
 | `sealedPods`, `unreachablePods` | counts |
 | `raftPeers` | members of the raft configuration (needs the `status` role; `unknown` before bootstrap) |
 | `transitKeys` | comma-separated key names |
+| `kmipClientCertNotAfter`, `kmipClientCertDaysLeft` | mode `kmip` only: when the client certificate expires and whole days left (`-1` expired, `unknown` unreadable), read from the certificate file only |
 | `kmsPluginReady` | `disabled`; `unmanaged` for static pods (not observable from here); `true`/`false` for the DaemonSet |
 | `updatedAt` | UTC timestamp |
 

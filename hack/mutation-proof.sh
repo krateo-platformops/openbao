@@ -63,5 +63,25 @@ mutate "egress: KMIP port from the endpoint" networkpolicy_test.yaml templates/n
 mutate "kmip: stanza carries the key id"    kmip_test.yaml templates/_unseal.tpl '  kms_key_id  = {{ $u.kmsKeyId | quote }}' '  kms_key_id  = "0"'
 mutate "kmip: client key is a mounted file" kmip_test.yaml templates/_unseal.tpl '  client_key  = "/openbao/unseal/kmip/client/{{ $u.clientSecretRef.keyKey }}"' '  client_key  = "/openbao/unseal/kmip/client/none"'
 
+# the expiry check itself: disabling the threshold, or reading the wrong value, must fail hack/test-certcheck.sh
+control_lib="$here/helm/openbao/files/kmip-cert.sh"
+sh "$here/hack/test-certcheck.sh" >/dev/null 2>&1 || { echo "FAIL control: test-certcheck.sh"; exit 1; }
+cert_mutate() {
+  m="$work/cert-$1.sh"
+  OLD=$2 NEW=$3 python3 - "$control_lib" "$m" <<'PY' || { echo "FAIL $1: mutation did not apply exactly once"; fail=1; return 0; }
+import os, sys
+s = open(sys.argv[1]).read()
+old, new = os.environ["OLD"], os.environ["NEW"]
+if s.count(old) != 1:
+    sys.exit(1)
+open(sys.argv[2], "w").write(s.replace(old, new))
+PY
+  if KMIP_CERT_LIB="$m" sh "$here/hack/test-certcheck.sh" >/dev/null 2>&1; then echo "FAIL $1: test-certcheck.sh still passes"; fail=1; else echo "killed: $1"; fi
+}
+cert_mutate "cert: warning threshold" '[ "$CERT_DAYS_LEFT" -lt "$1" ]' '[ "$CERT_DAYS_LEFT" -lt 0 ]'
+cert_mutate "cert: the date is named" 'expires at $CERT_NOT_AFTER (' 'expires at soon ('
+cert_mutate "cert: unreadable is a failure" 'could not be read (expiry unknown)' 'could not be read (expiry unknown)"; return 0; echo "'
+mutate "cert: status job mounts the certificate only" kmip_test.yaml templates/status-cronjob.yaml 'items: [{key: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}, path:' 'items: [{key: {{ .Values.unseal.kmip.clientSecretRef.keyKey | quote }}, path:'
+
 rm -rf "$work"
 [ "$fail" -eq 0 ] && echo "every rule is killed by its mutation" || { echo "SOME RULE IS NOT PROVEN"; exit 1; }

@@ -9,7 +9,8 @@
 #               deleted, then helm test and the status ConfigMap.
 #   K  kmip:    a third release unsealed through a KMIP server (PyKMIP, test only, in the cluster) with throwaway
 #               certificates: init, auto-unseal, sign/verify, seal by pod restart, then a negative control
-#               (KMIP server down: the pods must not unseal; server back: they do).
+#               (KMIP server down: the pods must not unseal; server back: they do), expiry visibility of the
+#               client certificate (status ConfigMap, warning path) and a rotation of that certificate.
 #   C  no Secret in any release namespace holds key material (detector proven on a planted Secret first).
 #   D  the init-output ConfigMaps hold only PGP ciphertext, decryptable only with the test private keys.
 #   E  the CA ConfigMap reaches the consumer namespace.
@@ -541,6 +542,53 @@ kubectl create job e2e-status --from=cronjob/openbao-status -n "$NS_K"
 kubectl wait --for=condition=complete job/e2e-status -n "$NS_K" --timeout=300s
 [ "$(kubectl get cm openbao-status -n "$NS_K" -o jsonpath='{.data.unsealMode}')" = kmip ] || fail "K: status.unsealMode is not kmip"
 [ "$(kubectl get cm openbao-status -n "$NS_K" -o jsonpath='{.data.sealed}')" = false ] || fail "K: status.sealed is not false"
+
+kmip_status() { kubectl get cm openbao-status -n "$NS_K" -o jsonpath="{.data.$1}"; }
+kmip_status_job() { # runs the status Job once; leaves it in place for its logs
+  kubectl delete job e2e-status -n "$NS_K" --ignore-not-found
+  kubectl create job e2e-status --from=cronjob/openbao-status -n "$NS_K"
+}
+kmip_job_failed() { [ -n "$(kubectl get job e2e-status -n "$NS_K" -o jsonpath='{.status.failed}')" ]; }
+cert_enddate() { kubectl get secret kmip-client-tls -n "$NS_K" -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate | sed 's/^notAfter=//'; }
+cert_serial() { kubectl get secret kmip-client-tls -n "$NS_K" -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -serial; }
+
+log "K: certificate expiry is visible: notAfter and days left in the status ConfigMap, from the certificate file only"
+[ "$(kmip_status kmipClientCertNotAfter)" = "$(cert_enddate)" ] || fail "K: status.kmipClientCertNotAfter is '$(kmip_status kmipClientCertNotAfter)', the certificate says '$(cert_enddate)'"
+days=$(kmip_status kmipClientCertDaysLeft)
+{ [ "$days" -ge 85 ] && [ "$days" -le 90 ]; } || fail "K: status.kmipClientCertDaysLeft=$days, expected about 90 for a fresh 90 day certificate"
+kubectl get job e2e-status -n "$NS_K" -o jsonpath='{.status.succeeded}' | grep -q 1 || fail "K: the status job did not succeed with 90 days left"
+log "K: the status pod mounts the certificate only, not the private key"
+kubectl get cronjob openbao-status -n "$NS_K" -o json | jq -e '[.spec.jobTemplate.spec.template.spec.volumes[] | select(.name == "kmip-cert") | .secret.items[].key] == ["tls.crt"]' >/dev/null || fail "K: the status job mounts more than tls.crt"
+
+log "K: warning path: with warnDays above the days left the status job fails, names the date, and OpenBao keeps serving"
+helm upgrade openbao "$CHART" -n "$NS_K" -f "$WORK/values-k.yaml" --set unseal.kmip.clientCertificate.warnDays=100 --wait --timeout 10m
+kmip_status_job
+retry 240 kmip_job_failed || fail "K: the status job did not fail with fewer days left than warnDays"
+kubectl logs -n "$NS_K" job/e2e-status -c publish 2>&1 | grep -F "expires at $(cert_enddate)" || fail "K: the failure message does not name the expiry date"
+[ "$(kmip_status kmipClientCertDaysLeft)" = "$days" ] || fail "K: the status was not written before the Job failed"
+all_unsealed "$NS_K" || fail "K: the expiry warning disturbed the servers"
+helm upgrade openbao "$CHART" -n "$NS_K" -f "$WORK/values-k.yaml" --wait --timeout 10m
+retry 300 all_unsealed "$NS_K" || fail "K: pods not unsealed after restoring warnDays"
+
+log "K: rotation: the client certificate Secret is replaced, then the pods restart one at a time and each must unseal"
+old_serial=$(cert_serial); old_end=$(cert_enddate)
+kubectl delete secret kmip-client-tls -n "$NS_K"
+retry 180 sh -c "kubectl get secret kmip-client-tls -n $NS_K >/dev/null 2>&1" || fail "K: cert-manager did not re-issue the client certificate Secret"
+kubectl wait --for=condition=Ready certificate/kmip-client -n "$NS_K" --timeout=120s
+[ "$(cert_serial)" != "$old_serial" ] || fail "K: the client certificate was not rotated"
+log "K: new certificate $(cert_serial); the old one ($old_serial) is still valid until every pod has restarted"
+for i in 0 1 2; do
+  kubectl delete pod "openbao-$i" -n "$NS_K" --wait=true
+  retry 300 unsealed "$NS_K" "openbao-$i" || fail "K: openbao-$i did not unseal with the rotated certificate"
+  log "K: openbao-$i unsealed with the rotated certificate"
+done
+retry 120 has_active "$NS_K" || fail "K: no pod became active after the rotation"
+kmip_status_job
+kubectl wait --for=condition=complete job/e2e-status -n "$NS_K" --timeout=300s
+[ "$(kmip_status kmipClientCertNotAfter)" = "$(cert_enddate)" ] || fail "K: the status does not show the rotated certificate's expiry"
+log "K: status shows the rotated certificate (notAfter was $old_end, now $(cert_enddate))"
+helm test openbao -n "$NS_K" --timeout 5m --logs | tee "$WORK/helm-test-k3.log"
+grep -q 'PASS: sign and verify round trip' "$WORK/helm-test-k3.log" || fail "K: the round trip did not pass after the rotation"
 
 log "K: init output holds only PGP ciphertext"
 kubectl get cm openbao-init-output -n "$NS_K" -o jsonpath='{.data.init-output\.json}' > "$WORK/init-k.json"

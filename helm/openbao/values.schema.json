@@ -632,6 +632,17 @@
             "tls12Ciphers": {
               "type": "string",
               "description": "Comma separated TLS 1.2 cipher suite names; empty leaves Go's defaults."
+            },
+            "clientCertificate": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "warnDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "The status job fails when fewer days than this are left on the client certificate."
+                }
+              }
             }
           }
         },

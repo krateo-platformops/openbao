@@ -40,5 +40,8 @@ if grep -nE 'set -x|set -o xtrace|echo[^|]*\$(out|root|BAO_TOKEN|t)\b|printf[^|]
 echo "== helm unittest"
 helm unittest "$c" </dev/null
 
+echo "== KMIP client certificate expiry check"
+sh "$here/hack/test-certcheck.sh"
+
 echo "== mutation proof (every seal rule is killed by disabling it)"
 sh "$here/hack/mutation-proof.sh"

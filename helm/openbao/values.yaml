@@ -136,6 +136,9 @@ unseal:
     # REQUIRED. Existing Secret with the client certificate and key (a kubernetes.io/tls Secret fits). Mounted as files.
     # Rotation: see docs/design.md; the pods read the files at start, so they must be restarted after a rotation.
     clientSecretRef: {name: "", certKey: tls.crt, keyKey: tls.key}
+    # The status job reads ONLY the certificate file and writes its notAfter and days left into the status ConfigMap;
+    # it fails (the Job, never the servers) when fewer than warnDays days are left.
+    clientCertificate: {warnDays: 30}
     caSecretRef: {name: "", key: ca.crt}          # optional: CA of the server certificate, from a Secret ...
     caConfigMapRef: {name: "", key: ca.crt}       # ... or from a ConfigMap (not both)
     serverName: ""
