@@ -671,7 +671,7 @@ uid_before=$(kubectl get secret kmip-client -n "$NS_L" -o jsonpath='{.metadata.u
 kubectl get job openbao-kmip-csr -n "$NS_L" -o json \
   | jq '.metadata = {name: "openbao-kmip-csr-rerun", namespace: .metadata.namespace} | del(.status, .spec.selector, .spec.template.metadata.labels["batch.kubernetes.io/controller-uid"], .spec.template.metadata.labels["controller-uid"], .spec.template.metadata.labels["batch.kubernetes.io/job-name"], .spec.template.metadata.labels["job-name"])' \
   | kubectl create -f -
-kubectl wait --for=condition=complete job/openbao-kmip-csr-rerun -n "$NS_L" --timeout=300s || fail "L: the rerun did not finish"
+kubectl wait --for=condition=complete job/openbao-kmip-csr-rerun -n "$NS_L" --timeout=300s || { kubectl logs -n "$NS_L" job/openbao-kmip-csr-rerun --all-containers 2>&1 | tail -20; fail "L: the rerun did not finish"; }
 kubectl logs -n "$NS_L" job/openbao-kmip-csr-rerun -c publish | grep -q 'nothing was changed' || fail "L: the rerun did not say that it changed nothing"
 [ "$(kubectl get secret kmip-client -n "$NS_L" -o jsonpath='{.metadata.uid}/{.metadata.resourceVersion}')" = "$uid_before" ] || fail "L: the rerun changed the Secret"
 kubectl delete job openbao-kmip-csr-rerun -n "$NS_L"

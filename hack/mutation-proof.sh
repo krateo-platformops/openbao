@@ -119,7 +119,7 @@ PYEND
 csr_mutate "csr script: key must match the request" verify.sh '[ "$want" != "$have" ]' '[ "$want" = "" ]'
 csr_mutate "csr script: expired is refused"        verify.sh 'if ! openssl x509 -in "$W/leaf.pem" -noout -checkend 0 >/dev/null; then' 'if false; then'
 csr_mutate "csr script: private key is refused"    verify.sh '*"PRIVATE KEY"*)' '*"NOPE"*)'
-csr_mutate "csr script: an existing Secret is kept" publish.sh 'if grep -q AlreadyExists "$err"; then' 'if false; then'
+csr_mutate "csr script: an existing Secret is kept" publish.sh 'if grep -q -i -E "already ?exists" "$err"; then' 'if false; then'
 csr_mutate "csr script: the key file is removed"   publish.sh '  rm -f "$W/key.pem"
   kubectl create configmap' '  kubectl create configmap'
 csr_mutate "csr script: certificate goes to certKey" install.sh '\"data\":{\"$CERT_KEY\":' '\"data\":{\"tls.key\":'

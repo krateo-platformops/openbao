@@ -42,7 +42,7 @@ cat > "$work/bin/kubectl" <<'STUB'
 echo "$*" >> "$STUB_LOG"
 case "$1 $2" in
   "create secret")
-    [ -e "$STUB_DIR/exists" ] && { echo 'Error from server (AlreadyExists): secrets "x" already exists' >&2; exit 1; }
+    [ -e "$STUB_DIR/exists" ] && { echo 'error: failed to create secret secrets "x" already exists' >&2; exit 1; }
     [ -e "$STUB_DIR/forbidden" ] && { echo 'Error from server (Forbidden): denied by policy' >&2; exit 1; }
     exit 0 ;;
   "get configmap") [ -e "$STUB_DIR/cm" ] ;;
