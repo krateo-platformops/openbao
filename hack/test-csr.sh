@@ -53,6 +53,20 @@ case "$1 $2" in
 esac
 STUB
 chmod +x "$work/bin/kubectl"
+cat > "$work/bin/curl" <<'STUB'
+#!/bin/sh
+echo "curl $*" >> "$STUB_LOG"
+cat > "$STUB_DIR/hdr"
+out=; data=
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out=$2; shift;; --data-binary) data=${2#@}; shift;; esac
+  shift
+done
+[ -n "$data" ] && cp "$data" "$STUB_DIR/body"
+if [ -e "$STUB_DIR/nosecret" ]; then echo '{"kind":"Status","reason":"NotFound"}' > "$out"; printf 404; else echo '{"kind":"Secret","data":{"tls.key":"SECRETKEYDATA"}}' > "$out"; printf 200; fi
+STUB
+chmod +x "$work/bin/curl"
+mkdir -p "$work/sa"; echo tok-123 > "$work/sa/token"; echo ca > "$work/sa/ca.crt"
 export STUB_DIR="$work/stub" STUB_LOG="$work/stub/log" PATH="$work/bin:$PATH"
 reset_stub() { rm -rf "$work/stub"; mkdir -p "$work/stub"; }
 
@@ -120,12 +134,16 @@ out=$(verify "$work/chain.pem") && rc=0 || rc=$?
 
 # ---- install
 reset_stub; cp "$work/good.pem" "$d/w/cert.pem"
-out=$(WORK_DIR="$d/w" SECRET_NAME=kmip-client CERT_KEY=tls.crt NAMESPACE=ns sh "$s/install.sh" 2>&1) && rc=0 || rc=$?
+out=$(WORK_DIR="$d/w" SA_DIR="$work/sa" SECRET_NAME=kmip-client CERT_KEY=tls.crt NAMESPACE=ns sh "$s/install.sh" 2>&1) && rc=0 || rc=$?
 want=$(base64 < "$work/good.pem" | tr -d '\n')
-if [ "$rc" -eq 0 ] && grep -q "^patch secret kmip-client -n ns --type merge -p .*\"tls.crt\":\"$want\"" "$STUB_LOG"; then ok "install: the certificate is patched into the Secret under certKey"; else bad "install (rc=$rc): $out"; fi
-grep -E '^(get|describe) secret' "$STUB_LOG" >/dev/null && bad "install read the Secret"
+if [ "$rc" -eq 0 ] && grep -q 'curl .*-X PATCH .*application/merge-patch+json' "$STUB_LOG" && grep -q 'api/v1/namespaces/ns/secrets/kmip-client$' "$STUB_LOG" && [ "$(cat "$STUB_DIR/body")" = "{\"data\":{\"tls.crt\":\"$want\"}}" ]; then ok "install: the certificate is sent as a raw merge patch to that one Secret under certKey"; else bad "install (rc=$rc): $out"; fi
+grep -q 'tok-123' "$STUB_LOG" && bad "install put the token on a command line"
+grep -q 'Bearer tok-123' "$STUB_DIR/hdr" || bad "install did not send the token as a header on stdin"
+case "$out" in *SECRETKEYDATA*) bad "install printed the object the API returned";; esac
+[ -e "$d/w/patch.out" ] && bad "install left the API answer on disk"
+grep -E '^kubectl (get|describe|patch) secret' "$STUB_LOG" >/dev/null && bad "install used kubectl on the Secret (it reads first)"
 reset_stub; touch "$STUB_DIR/nosecret"
-out=$(WORK_DIR="$d/w" SECRET_NAME=kmip-client CERT_KEY=tls.crt NAMESPACE=ns sh "$s/install.sh" 2>&1) && rc=0 || rc=$?
+out=$(WORK_DIR="$d/w" SA_DIR="$work/sa" SECRET_NAME=kmip-client CERT_KEY=tls.crt NAMESPACE=ns sh "$s/install.sh" 2>&1) && rc=0 || rc=$?
 if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'request phase has not run'; then ok "install: a missing Secret fails with the reason"; else bad "install no secret (rc=$rc)"; fi
 
 # ---- the scripts never print or trace the key

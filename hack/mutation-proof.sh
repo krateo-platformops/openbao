@@ -122,7 +122,7 @@ csr_mutate "csr script: private key is refused"    verify.sh '*"PRIVATE KEY"*)' 
 csr_mutate "csr script: an existing Secret is kept" publish.sh 'if grep -q -i -E "already ?exists" "$err"; then' 'if false; then'
 csr_mutate "csr script: the key file is removed"   publish.sh '  rm -f "$W/key.pem"
   kubectl create configmap' '  kubectl create configmap'
-csr_mutate "csr script: certificate goes to certKey" install.sh '\"data\":{\"$CERT_KEY\":' '\"data\":{\"tls.key\":'
+csr_mutate "csr script: certificate goes to certKey" install.sh '"$CERT_KEY" "$b64"' '"tls.key" "$b64"'
 
 # the expiry check itself: disabling the threshold, or reading the wrong value, must fail hack/test-certcheck.sh
 control_lib="$here/helm/openbao/files/kmip-cert.sh"

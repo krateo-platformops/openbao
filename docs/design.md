@@ -118,7 +118,7 @@ phases, so nobody has to create or see the key.
   rest of the kmip values): the platform renders and a `pre-install,pre-upgrade` hook runs first. It refuses the release, with the reason in
   the hook's log, unless the value is a certificate (never a private key), was issued for the key behind the published request (the public
   keys are compared; the private key is not read) and has not expired. Otherwise it patches the certificate into the Secret under `certKey`
-  (its ServiceAccount may only `patch` that one Secret, with no `get`). The request Job, its RBAC and its policy are removed by the same
+  (its ServiceAccount may only `patch` that one Secret, with no `get`; `kubectl patch` reads first, so the script sends the merge patch as a raw API request. The API answers a patch with the whole object, key included: the script writes that answer to a file it deletes unread and never prints it). The request Job, its RBAC and its policy are removed by the same
   upgrade: nothing permanent remains for a one-time task. That `helm upgrade` is the only manual step inside the cluster.
 - *Renewal*: the running release keeps its servers, so do not switch phase 1 on in it. Install a second throwaway release of the chart in
   the same namespace with `csr.enabled`, a **new** `clientSecretRef.name` and nothing else (phase 1 renders no server), sign its request,
