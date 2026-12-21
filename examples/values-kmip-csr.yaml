@@ -1,0 +1,27 @@
+# Request the KMIP client certificate in the cluster (two phases); the private key never leaves the cluster and nobody sees it.
+#
+# Phase 1: install with only the `csr` and clientSecretRef lines below. Only a one-time Job renders (no OpenBao server): it
+# creates the Secret `openbao-kmip-client` (key only) and publishes the request in the ConfigMap `openbao-kmip-client-csr`.
+#   kubectl get cm openbao-kmip-client-csr -n <ns> -o jsonpath='{.data.request\.csr}'      # sign this with your KMIP service
+# Phase 2: add the endpoint, key id and CA below and run
+#   helm upgrade openbao ... -f this-file.yaml --set-file unseal.kmip.csr.certificate=cert.pem
+tls:
+  certManager:
+    issuerRef: {name: platform-ca, kind: ClusterIssuer}
+unseal:
+  mode: kmip
+  kmip:
+    clientSecretRef: {name: openbao-kmip-client}            # the ONE name: key Secret, and <name>-csr for the request
+    csr:
+      enabled: true
+      keyType: ecdsa-p256                                   # ecdsa-p256, ecdsa-p384, rsa-2048, rsa-3072, rsa-4096
+      subject: {commonName: openbao-seal}                   # empty: <fullname>-kmip-client
+      # certificate: set with --set-file in phase 2 (public)
+    # phase 2 only:
+    # endpoint: kmip.example.internal:5696
+    # kmsKeyId: "<id of the active AES-256 key on the KMIP server>"
+    # caConfigMapRef: {name: kmip-server-ca, key: ca.crt}
+init:
+  shares: 5
+  threshold: 3
+  pgpPublicKeys: []   # one base64 public key per share (needed from phase 2 on)

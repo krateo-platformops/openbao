@@ -95,6 +95,38 @@ until all pods have restarted. The e2e gate rotates the certificate and rolls th
 a restarted pod stays sealed or fails to start (the e2e gate's negative control asserts that no pod unseals), and it comes
 back by itself once the server returns. Already unsealed pods keep serving.
 
+*Requesting the client certificate inside the cluster (`unseal.kmip.csr`).* Some KMIP services issue the client certificate from a
+certificate request you supply, so the private key can stay with you. Setting `unseal.kmip.csr.enabled` makes the chart do that in two
+phases, so nobody has to create or see the key.
+
+- *Phase 1* (`csr.enabled: true`, no `csr.certificate`): **only** a one-time Job, its ServiceAccount, Role, RoleBinding and an admission
+  policy render; no OpenBao server and no other job. The Job has two containers sharing a memory backed volume (never a disk): an openssl
+  container (digest pinned, `opensslImage`) creates the key (`csr.keyType`, default `ecdsa-p256`) and the request (`csr.subject`), then the
+  kubectl container creates the Secret `unseal.kmip.clientSecretRef.name` holding the key only (under `keyKey`) and publishes the request in
+  the ConfigMap `<that Secret's name>-csr` (key `request.csr`, plus `keyType` and `publicKeySha256`). The Secret name is the one source: the
+  ConfigMap, the policy and the Job all derive from it. The key is never printed, logged or put in a value.
+- The Job's Role may `create` Secrets and ConfigMaps and nothing on Secrets besides: no get, list, watch, update, patch or delete, so it cannot
+  read the key back. Kubernetes RBAC cannot limit `create` to a name, so a `ValidatingAdmissionPolicy` (denying) matched to that
+  ServiceAccount allows exactly one Secret name and one ConfigMap name in the release namespace.
+- The Secret is created first and never replaced. If it already exists, a key may be in use: the Job changes nothing and, when the request
+  ConfigMap exists, exits successfully. If the Secret exists but its request is missing, the Job fails and says how to start over, because
+  the request cannot be rebuilt from the key without reading the Secret. To start over, be sure nothing uses that key, delete the Secret,
+  and run phase 1 again.
+- *The step in between* (outside the cluster): sign the request from the ConfigMap with the KMIP service
+  (`kubectl get cm <name>-csr -o jsonpath='{.data.request\.csr}'`) and keep the returned certificate, which is public.
+- *Phase 2* (`helm upgrade` with the certificate as a value, for example `--set-file unseal.kmip.csr.certificate=cert.pem`, together with the
+  rest of the kmip values): the platform renders and a `pre-install,pre-upgrade` hook runs first. It refuses the release, with the reason in
+  the hook's log, unless the value is a certificate (never a private key), was issued for the key behind the published request (the public
+  keys are compared; the private key is not read) and has not expired. Otherwise it patches the certificate into the Secret under `certKey`
+  (its ServiceAccount may only `patch` that one Secret, with no `get`). The request Job, its RBAC and its policy are removed by the same
+  upgrade: nothing permanent remains for a one-time task. That `helm upgrade` is the only manual step inside the cluster.
+- *Renewal*: the running release keeps its servers, so do not switch phase 1 on in it. Install a second throwaway release of the chart in
+  the same namespace with `csr.enabled`, a **new** `clientSecretRef.name` and nothing else (phase 1 renders no server), sign its request,
+  then `helm upgrade` the real release with the new name and certificate; the pods read the files at start, so roll them one at a time as
+  in the rotation above. Then `helm uninstall` the throwaway release (the Secret and ConfigMap it created are not part of it).
+- The check at phase 2 runs on every later upgrade too, so an expired certificate blocks upgrades until it is renewed; the status Job's
+  `warnDays` warning is there to make that visible in time.
+
 **Custom seals.** `unseal.mode: custom` renders `seal "<custom.type>" { ... }` from `custom.settings` (plain strings,
 sorted), plus one line per `custom.secretFiles` entry (the setting points at the mounted file of that Secret key), exposes
 `custom.secretEnv` entries as `secretKeyRef` environment variables, and declares the seal plugin like the other modes when
@@ -357,6 +389,10 @@ that opens only with the test private keys; (K) installs a third release in `kmi
 (test-only; PyKMIP and its interpreter image are pinned in the script, never in the chart), creates the wrapping key on it,
 requires init and auto-unseal, runs the `helm test` sign and verify round trip, deletes all pods and requires them to unseal,
 then takes the KMIP server down and requires that no pod unseals for 90 seconds, and requires that they unseal once it is back;
+(L) requests the client certificate in the cluster (`unseal.kmip.csr`) and unseals through the same KMIP server with it: phase 1 installs
+only the request Job (no server), the Secret holds the key only, a rerun leaves it untouched, impersonation proves the RBAC and the
+admission policy, the test CA signs the request, a certificate for another key is refused before anything is installed, phase 2 installs
+the platform and all pods unseal, and the request objects are gone;
 (E) checks the CA ConfigMap in the consumer namespace. It is what settles the PGP file
 format accepted by `-pgp-keys` and that the kubectl image has a shell.
 
