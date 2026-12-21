@@ -93,7 +93,7 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- define "openbao.allConsumers" -}}
 {{- $c := list -}}
 {{- range .Values.consumers -}}
-{{- $c = append $c (dict "name" .name "sa" .serviceAccount "ns" .namespace "operations" .policy.operations "keys" .policy.keys) -}}
+{{- $c = append $c (dict "name" .name "sa" .serviceAccount "ns" .namespace "operations" .policy.operations "keys" .policy.keys "listKeys" (default false .policy.listKeys) "kv" (default (list) .policy.kv)) -}}
 {{- end -}}
 {{- if .Values.conformanceProbe.enabled -}}
 {{- $c = append $c (dict "name" "conformance-probe" "sa" (include "openbao.sa" (list . "conformance-consumer")) "ns" .Release.Namespace "operations" (list "sign" "verify") "keys" (list .Values.conformanceProbe.keyName)) -}}
@@ -121,6 +121,12 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- if and (not .Values.unseal.pkcs11.tokenLabel) (not .Values.unseal.pkcs11.slot) -}}{{ fail "unseal.pkcs11: set tokenLabel or slot" }}{{- end -}}
 {{- end -}}
 {{- if and (eq $mode "transit") (not .Values.unseal.transit.tokenSecretRef.name) -}}{{ fail "unseal.transit.tokenSecretRef is required: the token of the OpenBao that holds the unseal key comes from an existing Secret" }}{{- end -}}
+{{- if .Values.kv.enabled -}}
+{{- if has .Values.kv.mount (list "transit" "sys" "auth" "identity" "cubbyhole") -}}{{ fail (printf "kv.mount %q is a reserved mount name" .Values.kv.mount) }}{{- end -}}
+{{- end -}}
+{{- range .Values.consumers -}}
+{{- if and .policy.kv (not $.Values.kv.enabled) -}}{{ fail (printf "consumer %q sets policy.kv but kv.enabled is false" .name) }}{{- end -}}
+{{- end -}}
 {{- $keys := fromJsonArray (include "openbao.allKeys" .) -}}
 {{- $byName := dict -}}
 {{- range $keys -}}

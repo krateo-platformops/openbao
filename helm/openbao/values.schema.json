@@ -608,6 +608,23 @@
               }
             }
           }
+        },
+        "disableUpsert": {
+          "type": "boolean"
+        }
+      }
+    },
+    "kv": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "mount": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 63
         }
       }
     },
@@ -667,6 +684,43 @@
                   "type": "string",
                   "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
                   "maxLength": 63
+                }
+              },
+              "listKeys": {
+                "type": "boolean"
+              },
+              "kv": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "capabilities"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "maxLength": 255,
+                      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$",
+                      "not": {
+                        "pattern": "\\.\\."
+                      }
+                    },
+                    "capabilities": {
+                      "type": "array",
+                      "minItems": 1,
+                      "uniqueItems": true,
+                      "items": {
+                        "enum": [
+                          "create",
+                          "read",
+                          "update"
+                        ]
+                      }
+                    }
+                  }
                 }
               }
             }

@@ -94,6 +94,50 @@ tests:
     values: []
     set: {init.pgpPublicKeys: [], tls.certManager.issuerRef.name: i}
     asserts: [{failedTemplate: {errorPattern: 'PGP'}}]
+  - it: refuses a KV path with a glob star
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: "a/*", capabilities: [read]}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a KV path with a plus wildcard
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: "a/+/b", capabilities: [read]}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a KV path with a parent segment
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: "a/../b", capabilities: [read]}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a KV path that starts at the root, ends with a slash or is empty
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: "/a", capabilities: [read]}, {path: "a/", capabilities: [read]}, {path: "", capabilities: [read]}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a KV path that could inject policy syntax
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: "a\" {", capabilities: [read]}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses delete, list and sudo as KV capabilities
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: a, capabilities: [delete]}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses list as a KV capability
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: a, capabilities: [list]}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an empty KV capability list
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: a, capabilities: []}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a KV entry with an unknown field
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [k], kv: [{path: a, capabilities: [read], glob: true}]}}]}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses consumer KV paths while kv is disabled
+    values: [../ci/values-full.yaml]
+    set: {consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [payload], kv: [{path: a, capabilities: [read]}]}}]}
+    asserts: [{failedTemplate: {errorPattern: 'kv.enabled is false'}}]
+  - it: refuses a reserved KV mount name
+    set: {kv.enabled: true, kv.mount: transit}
+    asserts: [{failedTemplate: {errorPattern: 'reserved'}}]
+  - it: refuses a non-boolean listKeys and a non-boolean disableUpsert
+    set: {transit.disableUpsert: "yes"}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an unknown kv key
+    set: {kv.version: 1}
+    asserts: [{failedTemplate: {}}]
+  - it: accepts exact KV paths with dots, dashes and underscores
+    values: [../ci/values-full.yaml]
+    set: {kv.enabled: true, consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [encrypt], keys: [payload], kv: [{path: "svc/kms.v2/key_1-a", capabilities: [create, read, update]}]}}]}
+    asserts: [{isKind: {of: ConfigMap}}]
   - it: accepts the full fixture
     values: [../ci/values-full.yaml]
     asserts: [{isKind: {of: ConfigMap}}]

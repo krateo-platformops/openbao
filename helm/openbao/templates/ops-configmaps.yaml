@@ -50,6 +50,19 @@ data:
       capabilities = ["read"]
     }
     {{- end }}
+    {{- if $c.listKeys }}
+    path "transit/keys" {
+      capabilities = ["list"]
+    }
+    {{- end }}
+    {{- range $e := $c.kv }}
+    path "{{ $.Values.kv.mount }}/data/{{ $e.path }}" {
+      capabilities = [{{ range $i, $cap := $e.capabilities }}{{ if $i }}, {{ end }}{{ $cap | quote }}{{ end }}]
+    }
+    path "{{ $.Values.kv.mount }}/metadata/{{ $e.path }}" {
+      capabilities = ["read"]
+    }
+    {{- end }}
   {{- end }}
   policy-reconciler.hcl: |
     # Creates and configures transit keys (never deletes one), and manages only consumer-* policies and roles.
@@ -57,6 +70,10 @@ data:
     path "sys/mounts/transit" { capabilities = ["create", "read", "update"] }
     path "transit/keys" { capabilities = ["list"] }
     path "transit/keys/*" { capabilities = ["create", "read", "update", "list"] }
+    path "transit/config/keys" { capabilities = ["read", "update"] }
+    {{- if .Values.kv.enabled }}
+    path "sys/mounts/{{ .Values.kv.mount }}" { capabilities = ["create", "read", "update"] }
+    {{- end }}
     path "sys/policies/acl" { capabilities = ["list"] }
     path "sys/policies/acl/consumer-*" { capabilities = ["create", "read", "update", "delete"] }
     path "auth/kubernetes/role" { capabilities = ["list"] }

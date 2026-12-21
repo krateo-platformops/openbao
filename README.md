@@ -42,7 +42,9 @@ gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 | `unseal.mode` + `unseal.<mode>` | the hosting profile (closed schema per mode) |
 | `init` | shares, threshold, PGP public keys |
 | `transit.keys[]` | `{name, type: ed25519 \| aes256-gcm96, exportable: false, rotationPeriod}` |
-| `consumers[]` | `{name, serviceAccount, namespace, policy: {operations: [sign\|verify\|encrypt\|decrypt], keys: [...]}}` |
+| `transit.disableUpsert` | default `true`: `encrypt` never creates a missing key (a deleted key stays deleted even under a token that holds `create`) |
+| `kv` | opt-in KV v2 engine (`enabled`, `mount`, default `secret`) for consumers' exact-path secrets |
+| `consumers[]` | `{name, serviceAccount, namespace, policy: {operations: [sign\|verify\|encrypt\|decrypt], keys: [...], listKeys: false, kv: [{path, capabilities: [create\|read\|update]}]}}`; `listKeys` adds `list` on `transit/keys` (names only); `kv` paths are exact (no `*`, `+`, `..`), grant `data/<path>` plus read-only `metadata/<path>`, never delete or list |
 | `status` | the `openbao-status` ConfigMap CronJob |
 | `conformanceProbe` | the `helm test` probe |
 | `networkPolicy` | ingress to 8200/8201 |

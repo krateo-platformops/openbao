@@ -155,6 +155,22 @@ deletion is a deliberate manual act because it destroys data).
 (15-minute tokens). Default: none. With `reconcile.prune: true` a consumer removed from values has its role and policy
 removed on the next upgrade.
 
+Optional consumer grants, both off by default and both exact:
+
+- `policy.listKeys: true` adds `list` on `transit/keys` (key names only, no read of any key). Some clients list keys in
+  their startup health check.
+- `policy.kv: [{path, capabilities}]` grants `<mount>/data/<path>` with the listed capabilities (a subset of `create`,
+  `read`, `update`; never `delete` or `list`) and `read` of `<mount>/metadata/<path>`. `path` is exact and relative to the
+  mount: the schema refuses `*`, `+`, `..`, a leading or trailing `/` and anything outside `[A-Za-z0-9_.-]`. It needs
+  `kv.enabled: true`, which makes the reconciler enable a KV v2 engine at `kv.mount` (default `secret`); it refuses to
+  adopt an existing mount that is not KV v2, and never changes or deletes one. The reconciler's own policy gains
+  `sys/mounts/<kv.mount>` only while `kv.enabled` is true.
+
+`transit.disableUpsert` (default `true`): the reconciler writes `disable_upsert` on `transit/config/keys` on every run and
+reads it back. OpenBao's `encrypt` creates a missing key when the token may `create` on the path; with upsert off, a key
+that was deleted stays deleted even under a mis-scoped token. The chart's own key creation uses `transit/keys/<name>`,
+which is not an upsert. Setting it to `false` is written back too, so the flag always matches the values.
+
 Example (see `examples/audit-checkpoint-signer.yaml`): an audit checkpoint signer, `sign` on the `ed25519` key
 `audit-checkpoint`. Its verifier would be a second consumer with `verify` on the same key.
 

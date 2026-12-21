@@ -32,6 +32,9 @@ spec:
         - {name: UNSEAL_MODE, value: {{ $root.Values.unseal.mode | quote }}}
         - {name: TOKEN_TTL, value: {{ $root.Values.auth.kubernetes.tokenTtl | quote }}}
         - {name: K8S_AUDIENCE, value: {{ $root.Values.auth.kubernetes.audience | quote }}}
+        - {name: DISABLE_UPSERT, value: {{ $root.Values.transit.disableUpsert | quote }}}
+        - {name: KV_ENABLED, value: {{ $root.Values.kv.enabled | quote }}}
+        - {name: KV_MOUNT, value: {{ $root.Values.kv.mount | quote }}}
         - {name: HOME, value: /tmp}
       volumeMounts:
         - {name: scripts, mountPath: /scripts, readOnly: true}
