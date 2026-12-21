@@ -1,5 +1,5 @@
 #!/bin/sh
-# shellcheck disable=SC2034  # CERT_NOT_AFTER and CERT_DAYS_LEFT are read by the scripts that source this file
+# shellcheck disable=SC2034,SC2154  # CERT_NOT_AFTER and CERT_DAYS_LEFT are read by the scripts that source this file
 # Reads ONLY a client certificate file (never the private key) and reports when it expires.
 # kmip_cert_report FILE sets CERT_NOT_AFTER (text from openssl, GMT) and CERT_DAYS_LEFT (whole days, -1 when already
 # expired, "unknown" when the file cannot be read). Days are found with `openssl x509 -checkend`, so no date

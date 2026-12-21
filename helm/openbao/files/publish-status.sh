@@ -13,6 +13,7 @@ echo "kmsPluginReady=$kms" >> /out/status.env
 # mode kmip: when the client certificate expires. Only the certificate file is mounted here, never the key.
 verdict=0
 if [ -n "${KMIP_CERT_FILE:-}" ]; then
+  # shellcheck disable=SC1091,SC2154  # CERT_* are set by kmip_cert_report from the sourced file
   . /scripts/kmip-cert.sh
   kmip_cert_report "$KMIP_CERT_FILE" || true
   echo "kmipClientCertNotAfter=$CERT_NOT_AFTER" >> /out/status.env
