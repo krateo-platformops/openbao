@@ -264,7 +264,7 @@ rbac:
 backup:
   enabled: false
   schedule: "17 */6 * * *"
-  image: {repository: ghcr.io/openbao/openbao-snapshot-agent, tag: 0.4.5, pullPolicy: IfNotPresent}
+  image: {repository: ghcr.io/openbao/openbao-snapshot-agent, tag: 0.4.5, digest: "sha256:ef2c80770e30bba3fcf4d7911cb829607efcea7e7c1a917210c9fa1ba55a8249", pullPolicy: IfNotPresent}
   serviceAccountAnnotations: {}   # IRSA role for the bucket
   s3:
     host: ""
@@ -284,7 +284,7 @@ kmsPlugin:
   transitKey: kms-apiserver
   rotationPeriod: 720h
   openbaoAddress: ""          # https address of the OpenBao the apiserver will call; keep it OUTSIDE the cluster it protects
-  image: {registry: ghcr.io, repository: falcosuessgott/vault-kubernetes-kms, tag: v1.4.0}
+  image: {registry: ghcr.io, repository: falcosuessgott/vault-kubernetes-kms, tag: v1.4.0, digest: "sha256:7d39d1ab5b72559f6963aa1b65ea62647144c68e1e79f5d276c8717391fb34d9"}
   socketDir: /opt/openbao-kms
   # Static pods cannot reference Secrets, so the secret-free default is certificate auth with the kubelet client
   # certificate: the cert role (in OpenBao's cert auth method) and the node paths below are set up by the operator.

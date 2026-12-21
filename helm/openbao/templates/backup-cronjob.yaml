@@ -47,7 +47,7 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           containers:
             - name: snapshot
-              image: {{ printf "%s:%s" .Values.backup.image.repository .Values.backup.image.tag | quote }}
+              image: {{ printf "%s:%s%s" .Values.backup.image.repository .Values.backup.image.tag (ternary (printf "@%s" .Values.backup.image.digest) "" (ne (default "" .Values.backup.image.digest) "")) | quote }}
               imagePullPolicy: {{ .Values.backup.image.pullPolicy }}
               securityContext:
                 allowPrivilegeEscalation: false

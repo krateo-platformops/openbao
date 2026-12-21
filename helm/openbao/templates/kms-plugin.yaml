@@ -3,7 +3,7 @@
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 {{- $k := .Values.kmsPlugin -}}
-{{- $img := printf "%s/%s:%s" $k.image.registry $k.image.repository $k.image.tag -}}
+{{- $img := printf "%s/%s:%s%s" $k.image.registry $k.image.repository $k.image.tag (ternary (printf "@%s" $k.image.digest) "" (ne (default "" $k.image.digest) "")) -}}
 {{- $sock := printf "%s/kms.socket" $k.socketDir -}}
 # Artifacts for Kubernetes KMS v2 encryption of Secrets at rest (apiserver -> plugin -> OpenBao transit).
 # Meaningful only where YOU configure the kube-apiserver. Nothing here changes a control plane by itself.
