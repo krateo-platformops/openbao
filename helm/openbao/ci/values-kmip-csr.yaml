@@ -1,0 +1,7 @@
+# CI fixture, phase 1 of unseal.kmip.csr: nothing but the request. Only the request Job and its RBAC render.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+unseal:
+  mode: kmip
+  kmip:
+    clientSecretRef: {name: kmip-client}
+    csr: {enabled: true}

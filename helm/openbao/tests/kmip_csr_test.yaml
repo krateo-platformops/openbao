@@ -1,0 +1,176 @@
+suite: unseal.kmip.csr, the in-cluster certificate request in two phases
+release: {name: openbao, namespace: krateo-system}
+templates:
+  - templates/csr-request.yaml
+  - templates/csr-install.yaml
+  - templates/statefulset.yaml
+  - templates/configmap.yaml
+  - templates/ops-configmaps.yaml
+  - templates/init-job.yaml
+  - templates/services.yaml
+  - templates/rbac.yaml
+  - templates/serviceaccounts.yaml
+  - templates/certificate.yaml
+  - templates/ca-job.yaml
+  - templates/reconcile-job.yaml
+  - templates/status-cronjob.yaml
+tests:
+  - it: phase 1 (requested, no certificate) renders only the request objects
+    values: [../ci/values-kmip-csr.yaml]
+    asserts:
+      - hasDocuments: {count: 6}
+        template: templates/csr-request.yaml
+      - hasDocuments: {count: 0}
+        template: templates/csr-install.yaml
+      - hasDocuments: {count: 0}
+        template: templates/statefulset.yaml
+      - hasDocuments: {count: 0}
+        template: templates/configmap.yaml
+      - hasDocuments: {count: 0}
+        template: templates/ops-configmaps.yaml
+      - hasDocuments: {count: 0}
+        template: templates/init-job.yaml
+      - hasDocuments: {count: 0}
+        template: templates/services.yaml
+      - hasDocuments: {count: 0}
+        template: templates/rbac.yaml
+      - hasDocuments: {count: 0}
+        template: templates/serviceaccounts.yaml
+      - hasDocuments: {count: 0}
+        template: templates/certificate.yaml
+      - hasDocuments: {count: 0}
+        template: templates/ca-job.yaml
+      - hasDocuments: {count: 0}
+        template: templates/reconcile-job.yaml
+      - hasDocuments: {count: 0}
+        template: templates/status-cronjob.yaml
+  - it: phase 1 needs none of the other kmip values (no endpoint, no key id, no CA, no PGP keys)
+    values: [../ci/values-kmip-csr.yaml]
+    template: templates/csr-request.yaml
+    documentIndex: 5
+    asserts:
+      - isKind: {of: Job}
+  - it: phase 1 RBAC can create Secrets but never read them, and reads/changes only its own ConfigMap
+    values: [../ci/values-kmip-csr.yaml]
+    template: templates/csr-request.yaml
+    documentIndex: 1
+    asserts:
+      - isKind: {of: Role}
+      - equal:
+          path: rules
+          value:
+            - {apiGroups: [""], resources: [secrets], verbs: [create]}
+            - {apiGroups: [""], resources: [configmaps], verbs: [create]}
+            - {apiGroups: [""], resources: [configmaps], resourceNames: [kmip-client-csr], verbs: [get, patch, update]}
+  - it: the admission policy lets only the request ServiceAccount write exactly the one Secret and the one ConfigMap
+    values: [../ci/values-kmip-csr.yaml]
+    template: templates/csr-request.yaml
+    documentIndex: 3
+    asserts:
+      - isKind: {of: ValidatingAdmissionPolicy}
+      - equal: {path: spec.failurePolicy, value: Fail}
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: "request.userInfo.username in ['system:serviceaccount:krateo-system:openbao-kmip-csr']"
+      - equal:
+          path: spec.validations[0].expression
+          value: "request.resource.resource != 'secrets' || object.metadata.name == 'kmip-client'"
+      - equal:
+          path: spec.validations[1].expression
+          value: "request.resource.resource != 'configmaps' || object.metadata.name == 'kmip-client-csr'"
+      - equal: {path: 'spec.matchConstraints.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]', value: krateo-system}
+  - it: the binding denies (it does not only audit)
+    values: [../ci/values-kmip-csr.yaml]
+    template: templates/csr-request.yaml
+    documentIndex: 4
+    asserts:
+      - isKind: {of: ValidatingAdmissionPolicyBinding}
+      - equal: {path: spec.validationActions, value: [Deny]}
+  - it: the Job keeps the key in a memory volume, runs the pinned openssl image first and never takes the key as a value
+    values: [../ci/values-kmip-csr.yaml]
+    template: templates/csr-request.yaml
+    documentIndex: 5
+    asserts:
+      - isKind: {of: Job}
+      - equal: {path: "spec.template.spec.volumes[0]", value: {name: work, emptyDir: {medium: Memory, sizeLimit: 1Mi}}}
+      - matchRegex: {path: "spec.template.spec.initContainers[0].image", pattern: '^mirror\.gcr\.io/alpine/openssl:[0-9.]+@sha256:[a-f0-9]{64}$'}
+      - equal: {path: "spec.template.spec.initContainers[0].env[0]", value: {name: KEY_TYPE, value: ecdsa-p256}}
+      - equal: {path: "spec.template.spec.initContainers[0].env[1]", value: {name: SUBJECT, value: "/CN=openbao-kmip-client"}}
+      - equal: {path: "spec.template.spec.containers[0].env[0]", value: {name: SECRET_NAME, value: kmip-client}}
+      - equal: {path: "spec.template.spec.containers[0].env[1]", value: {name: KEY_KEY, value: tls.key}}
+      - equal: {path: "spec.template.spec.containers[0].env[2]", value: {name: CM_NAME, value: kmip-client-csr}}
+      - equal: {path: spec.template.spec.serviceAccountName, value: openbao-kmip-csr}
+      - equal: {path: spec.backoffLimit, value: 0}
+      - notMatchRegex: {path: "spec.template.spec.containers[0].args[0]", pattern: 'cat[^\n]*key\.pem|set -x'}
+  - it: "the Secret name is the ONE source, the ConfigMap, the policy and the Job follow it"
+    values: [../ci/values-kmip-csr.yaml]
+    set: {unseal.kmip.clientSecretRef.name: other-name}
+    template: templates/csr-request.yaml
+    documentIndex: 5
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].env[0].value", value: other-name}
+      - equal: {path: "spec.template.spec.containers[0].env[2].value", value: other-name-csr}
+  - it: subject and key type are values, with defaults
+    values: [../ci/values-kmip-csr.yaml]
+    set:
+      unseal.kmip.csr.keyType: rsa-3072
+      unseal.kmip.csr.subject: {commonName: openbao-seal, organization: Example Org}
+    template: templates/csr-request.yaml
+    documentIndex: 5
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].env[0].value", value: rsa-3072}
+      - equal: {path: "spec.template.spec.initContainers[0].env[1].value", value: "/CN=openbao-seal/O=Example Org"}
+  - it: phase 2 (certificate given) renders the platform and the checking hook, and no request Job
+    values: [../ci/values-kmip-csr-cert.yaml]
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/csr-request.yaml
+      - hasDocuments: {count: 6}
+        template: templates/csr-install.yaml
+      - hasDocuments: {count: 1}
+        template: templates/statefulset.yaml
+  - it: phase 2 hook runs before install and upgrade, and its ServiceAccount may patch only the one Secret (no get)
+    values: [../ci/values-kmip-csr-cert.yaml]
+    template: templates/csr-install.yaml
+    documentIndex: 1
+    asserts:
+      - isKind: {of: Role}
+      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "pre-install,pre-upgrade"}
+      - equal:
+          path: rules
+          value:
+            - {apiGroups: [""], resources: [secrets], resourceNames: [kmip-client], verbs: [patch]}
+  - it: phase 2 Job checks the certificate against the request before the install step, from the public value
+    values: [../ci/values-kmip-csr-cert.yaml]
+    template: templates/csr-install.yaml
+    documentIndex: 5
+    asserts:
+      - isKind: {of: Job}
+      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "pre-install,pre-upgrade"}
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: verify}
+      - equal: {path: "spec.template.spec.initContainers[0].env[0]", value: {name: CM_NAME, value: kmip-client-csr}}
+      - matchRegex: {path: "spec.template.spec.initContainers[0].env[1].value", pattern: '^-----BEGIN CERTIFICATE-----'}
+      - equal: {path: "spec.template.spec.containers[0].env[1]", value: {name: CERT_KEY, value: tls.crt}}
+      - equal: {path: "spec.template.spec.volumes[2].configMap.name", value: kmip-client-csr}
+  - it: phase 2 policy is the same one-Secret rule for the install ServiceAccount, as a hook
+    values: [../ci/values-kmip-csr-cert.yaml]
+    template: templates/csr-install.yaml
+    documentIndex: 3
+    asserts:
+      - isKind: {of: ValidatingAdmissionPolicy}
+      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "pre-install,pre-upgrade"}
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: "request.userInfo.username in ['system:serviceaccount:krateo-system:openbao-kmip-cert']"
+      - equal:
+          path: spec.validations[0].expression
+          value: "request.resource.resource != 'secrets' || object.metadata.name == 'kmip-client'"
+  - it: off (the default) renders no request object and the normal platform
+    values: [../ci/values-kmip.yaml]
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/csr-request.yaml
+      - hasDocuments: {count: 0}
+        template: templates/csr-install.yaml
+      - hasDocuments: {count: 1}
+        template: templates/statefulset.yaml

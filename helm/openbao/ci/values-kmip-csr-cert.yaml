@@ -1,0 +1,36 @@
+# CI fixture, phase 2 of unseal.kmip.csr: the signed certificate (public, a throwaway) is given; the platform renders with the install hook.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+unseal:
+  mode: kmip
+  kmip:
+    endpoint: kmip.example.internal:5696
+    kmsKeyId: "1"
+    clientSecretRef: {name: kmip-client}
+    caSecretRef: {name: kmip-server-ca, key: ca.crt}
+    serverName: kmip.example.internal
+    timeout: 20
+    encryptAlg: AES_GCM
+    tls12Ciphers: TLS_RSA_WITH_AES_128_CBC_SHA256
+    csr:
+      enabled: true
+      certificate: |
+        -----BEGIN CERTIFICATE-----
+        MIIC5jCCAc6gAwIBAgIUaWwwZKTe+PNqALvB0zM9Qe8JzgAwDQYJKoZIhvcNAQEL
+        BQAwEjEQMA4GA1UEAwwHZml4dHVyZTAgFw0yNjEyMjEyMjE1MDFaGA8yMTI2MTEy
+        NzIyMTUwMVowEjEQMA4GA1UEAwwHZml4dHVyZTCCASIwDQYJKoZIhvcNAQEBBQAD
+        ggEPADCCAQoCggEBAMFRK/11nfmW0c18ODw8W2CVJ9eQrdRCPF1QGcbhQLvcvIok
+        PJg2n2jZlYD6pdPL3qpiP3ppzpPIgmuz0mLRi3LII9ZZ2munQKIfxDf4z5COOEaE
+        uDHBCc0p3Hc3k+vWO9L8ob3MNSlvVetV7IHf5i9QpKaHNRazsqhFk6FzYf0o/I1Y
+        kTT06GGTbtLF9LkC0OGZBUQHpRpiaXaN4UFeq6098v1jqbIdnT1N0uMEF5gcluNj
+        JaNSqiu5wInHCHmJVdTyXgCp+JevdBnS74G5Vbxk+jjl4dOtX4IArM3n5iTKU8M1
+        z0piImZXa5+YJfsG6y9eTpO2YLzpbE5f36TnUJsCAwEAAaMyMDAwHQYDVR0OBBYE
+        FMhbY4Ibp8CdHDymt0/UOOn+TpffMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcN
+        AQELBQADggEBALlHlkwZDFirjZ0BGLe+WO597mZ/f3uNSjsna8HGPun26lB78ZKf
+        JhKIGjZ8sTTbwC6pm/qC/6UNJ03wy08J46sVEKqmP3/rbOcCdOY7mTPh4PXBlKNJ
+        qnhYX3jt6zWx7ZTVkkjrAwOK8l9pVv0WCZEoxmRBd3GECzpDXX1qaNMHCBmbH+HY
+        6PHG+Rotqqg4XQDkODl4V5IKEvFYb1X1+sx5peVmzagQ3d+j8KjSlvbvh4Cb0lGc
+        GFrUR2jtOsTOCrgjE3/cmCNpeqm0Yg3QFH3ogoxrudyIc+WXHc10a9aQTo1WIqyE
+        82sR5NadkfbZy5rhKYRV++wM42JOlmF/y78=
+        -----END CERTIFICATE-----
