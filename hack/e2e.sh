@@ -659,9 +659,11 @@ for verb in get list watch update patch delete; do
   [ "$(kubectl auth can-i "$verb" secrets -n "$NS_L" --as="$sa" || true)" = no ] || fail "L: the request ServiceAccount may $verb Secrets"
 done
 log "L: the admission policy lets it write only the one Secret and the one ConfigMap (it may create any name by RBAC)"
-deny_seen() { kubectl create secret generic other-name -n "$NS_L" --as="$sa" --dry-run=server 2>&1 | grep -q 'may only write the Secret kmip-client'; }
-retry 120 deny_seen || fail "L: the admission policy did not refuse a Secret with another name: $(kubectl create secret generic other-name -n "$NS_L" --as="$sa" --dry-run=server 2>&1 | head -3)"
-kubectl create configmap other-name -n "$NS_L" --as="$sa" --dry-run=server 2>&1 | grep -q 'may only write the ConfigMap kmip-client-csr' || fail "L: the admission policy did not refuse a ConfigMap with another name"
+# (kubectl exits non-zero on the refusal, so read its output first: pipefail would fail the pipeline)
+deny_secret() { local o; o=$(kubectl create secret generic other-name -n "$NS_L" --as="$sa" --dry-run=server 2>&1 || true); case $o in *'may only write the Secret kmip-client'*) return 0;; esac; return 1; }
+retry 120 deny_secret || fail "L: the admission policy did not refuse a Secret with another name"
+cm_out=$(kubectl create configmap other-name -n "$NS_L" --as="$sa" --dry-run=server 2>&1 || true)
+case $cm_out in *'may only write the ConfigMap kmip-client-csr'*) ;; *) fail "L: the admission policy did not refuse a ConfigMap with another name";; esac
 log "L: refused, as designed"
 
 log "L: a rerun of the request Job must never replace the key"
