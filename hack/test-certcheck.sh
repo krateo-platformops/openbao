@@ -6,7 +6,8 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# shellcheck disable=SC1091,SC2154
+# shellcheck source=../helm/openbao/files/kmip-cert.sh
+# shellcheck disable=SC2154  # CERT_* are set by kmip_cert_report in the sourced file
 . "${KMIP_CERT_LIB:-$here/helm/openbao/files/kmip-cert.sh}"
 
 # mkcert DAYS FILE: a self-signed certificate valid for DAYS days from now (the key is discarded: only the cert is read)
