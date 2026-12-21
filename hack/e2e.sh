@@ -34,6 +34,7 @@ diag() {
   set +e
   echo "---- diagnostics"
   kubectl get pods,jobs,cronjobs,pvc,cm,certificate -A -o wide 2>&1 | grep -E 'bao-|cert-manager|e2e-' | head -80
+  echo "-- $NS_K status job"; kubectl logs -n "$NS_K" job/e2e-status --all-containers --tail=40 2>&1
   echo "-- $NS_K pykmip"; kubectl logs -n "$NS_K" deploy/pykmip 2>&1 | grep -v -E "Downloading|Collecting|━" | tail -60
   for ns in $NS_A $NS_B $NS_K; do
     for j in init ca reconcile; do echo "-- $ns job/openbao-$j"; kubectl logs -n "$ns" "job/openbao-$j" --all-containers --tail=60 2>&1; done
