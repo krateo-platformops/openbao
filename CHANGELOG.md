@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Before you upgrade
+
+An empty credential reference is no longer accepted silently; the render fails and names the key. Each of these
+installs needs one change, and the value shown keeps today's behaviour (the identity the platform gives the pod):
+
+- `unseal.mode: gcpckms` with no `unseal.gcpckms.gcpServiceAccount` and no `unseal.gcpckms.credentialsSecretRef.name`: set `unseal.gcpckms.ambientIdentity: true`.
+- `unseal.mode: awskms` with no `unseal.awskms.roleArn` and no `unseal.awskms.credentialsSecretRef.name`: set `unseal.awskms.ambientIdentity: true`.
+- `unseal.mode: azurekeyvault` with no `unseal.azurekeyvault.clientId` and no `unseal.azurekeyvault.clientSecretRef.name`: set `unseal.azurekeyvault.ambientIdentity: true`.
+- `backup.enabled: true` with no `backup.s3.credentialsSecretName` and no `backup.serviceAccountAnnotations`: set `backup.s3.ambientIdentity: true`.
+
+Setting a workload identity value (`gcpServiceAccount`, `roleArn`, `clientId`, `backup.serviceAccountAnnotations`) or a credential Secret reference already counts as the explicit choice and needs nothing else. Installs that set one of them render exactly as before.
+
+### Added
+
+- `unseal.mode: kmip`: OpenBao's built-in KMIP seal (no plugin) for any KMIP 1.2+ key service with Encrypt/Decrypt. Required: `unseal.kmip.endpoint`, `kmsKeyId`, `clientSecretRef.name`; optional CA by `caSecretRef` or `caConfigMapRef`, `serverName`, `timeout`, `encryptAlg`, `tls12Ciphers`. The client certificate and key are only ever a referenced Secret mounted as files; rotation means restarting the pods (documented in `docs/design.md`). Proven by a real auto-unseal against a PyKMIP server in the kind e2e, including a negative control (server down: stays sealed; back: unseals).
+- `unseal.mode: custom`: a generic seal. `unseal.custom.type`, `settings` (plain strings; credential-looking names and key material are refused), `secretFiles` (Secret key mounted as a file, the setting points at it), `secretEnv` (Secret key as an environment variable) and an optional `plugin` declared like the other modes. A type that has its own mode is refused so the typed rules cannot be bypassed.
+- `unseal.<gcpckms|awskms|azurekeyvault>.ambientIdentity` and `backup.s3.ambientIdentity` (default `false`): the explicit choice of the platform identity.
+- `networkPolicy.egress` (`enabled`, `kmipTo`, `extra`; default off, so egress stays unrestricted as before): when on, server pods may reach DNS, peers, the Kubernetes API, the KMIP endpoint's port and the listed extras.
+- `hack/mutation-proof.sh`, run by `hack/test.sh`: every new render-time rule is disabled one at a time and its unit tests must then fail.
+
 - `transit.disableUpsert` (default `true`): the reconciler sets `disable_upsert` on the transit mount and reads it back, so `encrypt` never re-creates a deleted key. **Existing clusters:** the reconciler policy is written at init only, so rewrite it once before upgrading, otherwise the reconcile Job fails closed on `transit/config/keys` (and on `sys/mounts/<mount>` if you enable `kv`): `kubectl get cm <release>-ops -o jsonpath='{.data.policy-reconciler\.hcl}' | bao policy write reconciler -` (with an operator token). Or set `transit.disableUpsert: false` and leave `kv` off until then.
 - `consumers[].policy.listKeys` (default `false`): adds `list` on `transit/keys` (key names only).
 - `kv` (off by default) and `consumers[].policy.kv`: an opt-in KV v2 engine and exact-path grants (`create`/`read`/`update` on `data/<path>`, read of `metadata/<path>`; no globs, never delete or list).

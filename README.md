@@ -8,8 +8,10 @@ What it gives you:
 
 - three-node (odd, never fewer) integrated-raft HA on PVCs, PodDisruptionBudget, required anti-affinity,
   API TLS from a cert-manager issuer you name, no dev mode, no single-node mode;
-- unseal by `gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, `transit` or `shamir`; cloud credentials only by
-  workload identity or by reference to an existing Secret. **The chart renders no Secret at all.**
+- unseal by `gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, `transit`, `kmip` (any KMIP 1.2+ key service, built into
+  OpenBao), `custom` (any other seal type) or `shamir`; cloud credentials only by workload identity or by reference to an
+  existing Secret, and an empty reference is refused unless you choose the platform identity explicitly
+  (`ambientIdentity: true`). **The chart renders no Secret at all.**
 - a one-time init Job whose shares are PGP-encrypted to public keys you supply and published only as ciphertext;
   the root token never leaves the Job's memory and is revoked at the end;
 - the transit engine and Kubernetes auth, declaratively: `transit.keys[]` and `consumers[]`, reconciled on every
@@ -47,7 +49,7 @@ gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 | `consumers[]` | `{name, serviceAccount, namespace, policy: {operations: [sign\|verify\|encrypt\|decrypt], keys: [...], listKeys: false, kv: [{path, capabilities: [create\|read\|update]}]}}`; `listKeys` adds `list` on `transit/keys` (names only); `kv` paths are exact (no `*`, `+`, `..`), grant `data/<path>` plus read-only `metadata/<path>`, never delete or list |
 | `status` | the `openbao-status` ConfigMap CronJob |
 | `conformanceProbe` | the `helm test` probe |
-| `networkPolicy` | ingress to 8200/8201 |
+| `networkPolicy` | ingress to 8200/8201; opt-in egress (`egress.enabled`, `kmipTo`, `extra`) |
 | `backup` | raft snapshots to an S3 bucket (off by default) |
 | `kmsPlugin` | apiserver Secret encryption artifacts (off by default, controlled clusters only) |
 

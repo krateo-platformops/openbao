@@ -39,7 +39,7 @@ data:
       disable_hostname = true
     }
     {{- if $plugin }}
-    {{- $p := (index .Values.unseal $plugin).plugin }}
+    {{- $p := fromJson (include "openbao.sealPluginSpec" .) }}
 
     plugin_directory = "/openbao/plugins"
     {{- if $p.image }}

@@ -1,0 +1,20 @@
+# A seal type that has no typed block. Plain settings are strings; credentials only as Secret references.
+tls:
+  certManager:
+    issuerRef: {name: platform-ca, kind: ClusterIssuer}
+unseal:
+  mode: custom
+  custom:
+    type: examplekms
+    settings:
+      endpoint: kms.example.internal:443
+      key_name: openbao-unseal
+    secretFiles:                      # the setting points at the mounted file
+      - {setting: client_key, secretName: example-kms-client, key: tls.key}
+    secretEnv:                        # exposed to the server as an environment variable
+      - {name: EXAMPLEKMS_TOKEN, secretName: example-kms-token, key: token}
+    plugin: {image: "ghcr.io/example/openbao-plugin-kms-example:v1.0.0@sha256:<digest>"}
+init:
+  shares: 5
+  threshold: 3
+  pgpPublicKeys: []   # one base64 public key per share

@@ -1,0 +1,16 @@
+# CI fixture: dummy public key blobs (format only) and placeholder digests.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+unseal:
+  mode: custom
+  custom:
+    type: examplekms
+    settings:
+      endpoint: kms.example.internal:443
+      key_name: openbao-unseal
+    secretFiles:
+      - {setting: client_key, secretName: example-kms-client, key: tls.key}
+    secretEnv:
+      - {name: EXAMPLEKMS_TOKEN, secretName: example-kms-token, key: token}
+    plugin: {image: "ghcr.io/example/openbao-plugin-kms-example:v1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"}

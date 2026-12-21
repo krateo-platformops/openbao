@@ -10,7 +10,7 @@ metadata:
 spec:
   podSelector:
     matchLabels: {{- include "openbao.serverSelector" . | nindent 6 }}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress{{ if .Values.networkPolicy.egress.enabled }}, Egress{{ end }}]
   ingress:
     # peers: the raft cluster port and the API (retry_join, request forwarding)
     - from:
@@ -46,4 +46,58 @@ spec:
         - {protocol: TCP, port: 8200}
     {{- end }}
     {{- end }}
+{{- if .Values.networkPolicy.egress.enabled }}
+  {{- $eg := .Values.networkPolicy.egress }}
+  egress:
+    # DNS
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # peers: raft cluster port and API
+    - to:
+        - podSelector:
+            matchLabels: {{- include "openbao.serverSelector" . | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8200}
+        - {protocol: TCP, port: 8201}
+    # the Kubernetes API (service registration, Kubernetes auth token review)
+    - ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 6443}
+    {{- if eq .Values.unseal.mode "kmip" }}
+    {{- $port := int (trimPrefix ":" (regexFind ":[0-9]+$" .Values.unseal.kmip.endpoint)) }}
+    # the KMIP endpoint
+    {{- if $eg.kmipTo }}
+    - to:
+        {{- range $eg.kmipTo }}
+        {{- if .cidr }}
+        - ipBlock: {cidr: {{ .cidr | quote }}}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels: {"kubernetes.io/metadata.name": {{ .namespace | quote }}}
+        {{- end }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ $port }}}
+    {{- else }}
+    - ports:
+        - {protocol: TCP, port: {{ $port }}}
+    {{- end }}
+    {{- end }}
+    {{- range $eg.extra }}
+    - {{- if or .cidr .namespace }}
+      to:
+        {{- if .cidr }}
+        - ipBlock: {cidr: {{ .cidr | quote }}}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels: {"kubernetes.io/metadata.name": {{ .namespace | quote }}}
+        {{- end }}
+      {{- end }}
+      ports:
+        {{- range .ports }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+    {{- end }}
+{{- end }}
 {{- end }}

@@ -1,0 +1,32 @@
+suite: "unseal.mode kmip, render-time refusals"
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml]
+values: [../ci/values-kmip.yaml]
+tests:
+  - it: refuses a missing endpoint, naming the key
+    set: {unseal.kmip.endpoint: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.kmip.endpoint is required'}}]
+  - it: refuses a missing key id, naming the key
+    set: {unseal.kmip.kmsKeyId: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.kmip.kmsKeyId is required'}}]
+  - it: refuses a missing client Secret reference, naming the key
+    set: {unseal.kmip.clientSecretRef.name: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.kmip.clientSecretRef.name is required'}}]
+  - it: refuses empty certificate or key names inside the client Secret
+    set: {unseal.kmip.clientSecretRef.keyKey: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.kmip.clientSecretRef.certKey and keyKey'}}]
+  - it: refuses a CA given twice
+    set: {unseal.kmip.caConfigMapRef: {name: kmip-ca, key: ca.crt}}
+    asserts: [{failedTemplate: {errorPattern: 'caSecretRef OR caConfigMapRef'}}]
+  - it: refuses a CA reference without its key
+    set: {unseal.kmip.caSecretRef.key: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.kmip.caSecretRef.key is required'}}]
+  - it: refuses an endpoint that is not host:port
+    set: {unseal.kmip.endpoint: "https://kmip.example.internal"}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an unknown algorithm
+    set: {unseal.kmip.encryptAlg: AES_CBC}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an inline credential (the block is closed)
+    set: {unseal.kmip.clientKey: "-----BEGIN PRIVATE KEY-----"}
+    asserts: [{failedTemplate: {}}]

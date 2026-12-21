@@ -1,0 +1,15 @@
+# CI fixture: dummy public key blobs (format only).
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init:
+  pgpPublicKeys: [AAAAAAAAAAAAAAAAAAAAAAAA, BBBBBBBBBBBBBBBBBBBBBBBB, CCCCCCCCCCCCCCCCCCCCCCCC, DDDDDDDDDDDDDDDDDDDDDDDD, EEEEEEEEEEEEEEEEEEEEEEEE]
+unseal:
+  mode: kmip
+  kmip:
+    endpoint: kmip.example.internal:5696
+    kmsKeyId: "1"
+    clientSecretRef: {name: kmip-client}
+    caSecretRef: {name: kmip-server-ca, key: ca.crt}
+    serverName: kmip.example.internal
+    timeout: 20
+    encryptAlg: AES_GCM
+    tls12Ciphers: TLS_RSA_WITH_AES_128_CBC_SHA256

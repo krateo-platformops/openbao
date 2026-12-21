@@ -54,6 +54,39 @@ seal "transit" {
   tls_ca_cert = "/openbao/unseal/ca/{{ $u.caSecretRef.key }}"
 {{- end }}
 }
+{{- else if eq $mode "kmip" }}
+seal "kmip" {
+  endpoint    = {{ $u.endpoint | quote }}
+  kms_key_id  = {{ $u.kmsKeyId | quote }}
+  client_cert = "/openbao/unseal/kmip/client/{{ $u.clientSecretRef.certKey }}"
+  client_key  = "/openbao/unseal/kmip/client/{{ $u.clientSecretRef.keyKey }}"
+{{- if $u.caSecretRef.name }}
+  ca_cert     = "/openbao/unseal/kmip/ca/{{ $u.caSecretRef.key }}"
+{{- else if $u.caConfigMapRef.name }}
+  ca_cert     = "/openbao/unseal/kmip/ca/{{ $u.caConfigMapRef.key }}"
+{{- end }}
+{{- if $u.serverName }}
+  server_name = {{ $u.serverName | quote }}
+{{- end }}
+{{- if gt (int $u.timeout) 0 }}
+  timeout     = {{ int $u.timeout }}
+{{- end }}
+{{- if $u.encryptAlg }}
+  encrypt_alg = {{ $u.encryptAlg | quote }}
+{{- end }}
+{{- if $u.tls12Ciphers }}
+  tls12_ciphers = {{ $u.tls12Ciphers | quote }}
+{{- end }}
+}
+{{- else if eq $mode "custom" }}
+seal {{ $u.type | quote }} {
+{{- range $k, $v := $u.settings }}
+  {{ $k }} = {{ $v | quote }}
+{{- end }}
+{{- range $i, $f := $u.secretFiles }}
+  {{ $f.setting }} = "/openbao/unseal/custom/{{ $i }}/{{ $f.key }}"
+{{- end }}
+}
 {{- end }}
 {{- end -}}
 
@@ -105,6 +138,11 @@ azure.workload.identity/use: "true"
 {{- else if eq $mode "transit" }}
 - name: BAO_TOKEN
   valueFrom: {secretKeyRef: {name: {{ $u.tokenSecretRef.name | quote }}, key: {{ $u.tokenSecretRef.key | quote }}}}
+{{- else if eq $mode "custom" }}
+{{- range $u.secretEnv }}
+- name: {{ .name }}
+  valueFrom: {secretKeyRef: {name: {{ .secretName | quote }}, key: {{ .key | quote }}}}
+{{- end }}
 {{- end }}
 {{- end -}}
 
@@ -118,6 +156,21 @@ azure.workload.identity/use: "true"
 {{- else if and (eq $mode "transit") $u.caSecretRef.name }}
 - name: unseal-ca
   secret: {secretName: {{ $u.caSecretRef.name | quote }}, defaultMode: 0444}
+{{- else if eq $mode "kmip" }}
+- name: unseal-kmip-client
+  secret: {secretName: {{ $u.clientSecretRef.name | quote }}, defaultMode: 0440}
+{{- if $u.caSecretRef.name }}
+- name: unseal-kmip-ca
+  secret: {secretName: {{ $u.caSecretRef.name | quote }}, defaultMode: 0444}
+{{- else if $u.caConfigMapRef.name }}
+- name: unseal-kmip-ca
+  configMap: {name: {{ $u.caConfigMapRef.name | quote }}, defaultMode: 0444}
+{{- end }}
+{{- else if eq $mode "custom" }}
+{{- range $i, $f := $u.secretFiles }}
+- name: unseal-custom-{{ $i }}
+  secret: {secretName: {{ $f.secretName | quote }}, defaultMode: 0440, items: [{key: {{ $f.key | quote }}, path: {{ $f.key | quote }}}]}
+{{- end }}
 {{- end }}
 {{- end -}}
 {{- define "openbao.unsealMounts" -}}
@@ -127,5 +180,14 @@ azure.workload.identity/use: "true"
 - {name: unseal-gcp, mountPath: /openbao/unseal/gcp, readOnly: true}
 {{- else if and (eq $mode "transit") $u.caSecretRef.name }}
 - {name: unseal-ca, mountPath: /openbao/unseal/ca, readOnly: true}
+{{- else if eq $mode "kmip" }}
+- {name: unseal-kmip-client, mountPath: /openbao/unseal/kmip/client, readOnly: true}
+{{- if or $u.caSecretRef.name $u.caConfigMapRef.name }}
+- {name: unseal-kmip-ca, mountPath: /openbao/unseal/kmip/ca, readOnly: true}
+{{- end }}
+{{- else if eq $mode "custom" }}
+{{- range $i, $f := $u.secretFiles }}
+- {name: unseal-custom-{{ $i }}, mountPath: /openbao/unseal/custom/{{ $i }}, readOnly: true}
+{{- end }}
 {{- end }}
 {{- end -}}

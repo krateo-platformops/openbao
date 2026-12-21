@@ -74,6 +74,8 @@ tls:
 
 # Unseal is the only hosting-specific part. Choose ONE mode; only that mode's block is read.
 # Credentials are never created by this chart: use workload identity or a reference to a Secret you manage.
+# A provider mode (gcpckms, awskms, azurekeyvault) with neither is refused at render unless you set its
+# `ambientIdentity: true`, the explicit choice of the identity the platform gives the pod.
 unseal:
   mode: shamir
   shamir: {}
@@ -86,6 +88,8 @@ unseal:
     gcpServiceAccount: ""
     # Alternative to workload identity: a Secret key holding the credentials JSON (mounted as a file).
     credentialsSecretRef: {name: "", key: ""}
+    # true: use whatever identity the platform gives the pod, with no value above and no Secret. Refused otherwise.
+    ambientIdentity: false
     plugin: {image: "", command: ""}
   awskms:
     region: ""
@@ -95,6 +99,8 @@ unseal:
     roleArn: ""
     # Alternative to IRSA / instance roles: a Secret holding the access key pair.
     credentialsSecretRef: {name: "", accessKeyIdKey: AWS_ACCESS_KEY_ID, secretAccessKeyKey: AWS_SECRET_ACCESS_KEY}
+    # true: use whatever identity the platform gives the pod, with no value above and no Secret. Refused otherwise.
+    ambientIdentity: false
     plugin: {image: "", command: ""}
   azurekeyvault:
     tenantId: ""
@@ -105,6 +111,8 @@ unseal:
     clientId: ""
     # Alternative: a Secret key holding the client secret (AZURE_CLIENT_SECRET).
     clientSecretRef: {name: "", key: ""}
+    # true: use whatever identity the platform gives the pod, with no value above and no Secret. Refused otherwise.
+    ambientIdentity: false
     plugin: {image: "", command: ""}
   pkcs11:
     lib: ""                   # path of the HSM client library INSIDE the image (see plugin / extraVolumes)
@@ -121,6 +129,26 @@ unseal:
     tlsServerName: ""
     tokenSecretRef: {name: "", key: ""}
     caSecretRef: {name: "", key: ""}
+  # KMIP 1.2+ key service (any vendor with Encrypt/Decrypt). Built into OpenBao 2.7: no plugin.
+  kmip:
+    endpoint: ""              # REQUIRED. host:port of the KMIP server
+    kmsKeyId: ""              # REQUIRED. id of the ACTIVE wrapping key (AES, or the RSA private key) on the KMIP server
+    # REQUIRED. Existing Secret with the client certificate and key (a kubernetes.io/tls Secret fits). Mounted as files.
+    # Rotation: see docs/design.md; the pods read the files at start, so they must be restarted after a rotation.
+    clientSecretRef: {name: "", certKey: tls.crt, keyKey: tls.key}
+    caSecretRef: {name: "", key: ca.crt}          # optional: CA of the server certificate, from a Secret ...
+    caConfigMapRef: {name: "", key: ca.crt}       # ... or from a ConfigMap (not both)
+    serverName: ""
+    timeout: 0                # seconds; 0 keeps OpenBao's default (10)
+    encryptAlg: ""            # AES_GCM (default), RSA_OAEP_SHA256, RSA_OAEP_SHA384, RSA_OAEP_SHA512
+    tls12Ciphers: ""          # comma separated; empty keeps Go's defaults
+  # Any other seal OpenBao knows. Plain settings below; credentials only as Secret references.
+  custom:
+    type: ""                  # REQUIRED. The seal type, label of the seal stanza
+    settings: {}              # plain strings; a name that looks like a credential is refused
+    secretFiles: []           # - {setting: client_key, secretName: my-secret, key: tls.key}  (mounted file, path set in the stanza)
+    secretEnv: []             # - {name: MY_SEAL_TOKEN, secretName: my-secret, key: token}
+    plugin: {image: "", command: ""}
 
 # First initialisation, run once by a Job. Shares are PGP encrypted to the public keys supplied here and
 # published ONLY as ciphertext in a ConfigMap; no plaintext key share or token is ever stored or logged.
@@ -199,6 +227,12 @@ networkPolicy:
   extraIngress: []
   # - namespace: krateo-system
   # - cidr: 10.0.0.0/24
+  # Off: the server pods are not egress restricted. On: egress is DNS, the peers, the Kubernetes API (443, 6443),
+  # the KMIP endpoint's port when unseal.mode is kmip (towards `kmipTo`, any destination when empty) and `extra`.
+  egress:
+    enabled: false
+    kmipTo: []                # - {cidr: 10.20.0.0/24}  or  - {namespace: kmip}
+    extra: []                 # - {cidr: 10.0.0.5/32, ports: [443]}  /  - {namespace: registry, ports: [443]}
 
 rbac:
   # system:auth-delegator for the server ServiceAccount, needed by the Kubernetes auth method.
@@ -215,8 +249,10 @@ backup:
     bucket: ""
     uri: ""
     expireDays: 14
-    # Existing Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Empty: workload identity.
+    # Existing Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Empty is refused unless
+    # backup.serviceAccountAnnotations is set (a role for the snapshot ServiceAccount) or ambientIdentity is true.
     credentialsSecretName: ""
+    ambientIdentity: false      # true: the identity the platform gives the snapshot pod, chosen explicitly
 
 # Optional Kubernetes KMS v2 plugin artifacts for apiserver Secret encryption on CONTROLLED clusters only (the operator
 # configures the apiserver). Unavailable on GKE/EKS/AKS control planes. The plugin is a Vault-targeted third-party

@@ -7,7 +7,10 @@
 #               This cluster then acts as the root of trust for B.
 #   B  transit: a second release unsealed through A's transit engine; prove auto-unseal after all 3 pods are
 #               deleted, then helm test and the status ConfigMap.
-#   C  no Secret in either namespace holds key material (detector proven on a planted Secret first).
+#   K  kmip:    a third release unsealed through a KMIP server (PyKMIP, test only, in the cluster) with throwaway
+#               certificates: init, auto-unseal, sign/verify, seal by pod restart, then a negative control
+#               (KMIP server down: the pods must not unseal; server back: they do).
+#   C  no Secret in any release namespace holds key material (detector proven on a planted Secret first).
 #   D  the init-output ConfigMaps hold only PGP ciphertext, decryptable only with the test private keys.
 #   E  the CA ConfigMap reaches the consumer namespace.
 set -euo pipefail
@@ -17,7 +20,10 @@ CHART=$("$here/hack/stamp.sh")
 WORK=$(mktemp -d)
 export GNUPGHOME="$WORK/gnupg"; mkdir -m 700 "$GNUPGHOME"
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.22.0}
-NS_A=bao-shamir; NS_B=bao-transit; NS_C=e2e-consumers
+NS_A=bao-shamir; NS_B=bao-transit; NS_K=bao-kmip; NS_C=e2e-consumers
+# Test-only KMIP server (never part of the chart): the interpreter image pinned by digest, PyKMIP pinned by version.
+KMIP_SERVER_IMAGE=${KMIP_SERVER_IMAGE:-mirror.gcr.io/library/python:3.11.15-slim-bookworm@sha256:d29f48a31a8b408ed19272ca1e7b10ebae13b240a27e862d3d4217c528e2e0c3}
+PYKMIP_VERSION=${PYKMIP_VERSION:-0.11.0}
 log() { echo "[e2e $(date -u +%T)] $*"; }
 fail() { echo "[e2e] FAIL: $*" >&2; exit 1; }
 
@@ -25,7 +31,8 @@ diag() {
   set +e
   echo "---- diagnostics"
   kubectl get pods,jobs,cronjobs,pvc,cm,certificate -A -o wide 2>&1 | grep -E 'bao-|cert-manager|e2e-' | head -80
-  for ns in $NS_A $NS_B; do
+  echo "-- $NS_K pykmip"; kubectl logs -n "$NS_K" deploy/pykmip --tail=60 2>&1
+  for ns in $NS_A $NS_B $NS_K; do
     for j in init ca reconcile; do echo "-- $ns job/openbao-$j"; kubectl logs -n "$ns" "job/openbao-$j" --all-containers --tail=60 2>&1; done
     for i in 0 1 2; do
       echo "-- $ns openbao-$i status"
@@ -146,6 +153,7 @@ EOF
 kubectl wait --for=condition=Ready clusterissuer/e2e-ca --timeout=120s
 kubectl create namespace "$NS_C"
 kubectl create namespace "$NS_B"
+kubectl create namespace "$NS_K"
 
 # ---------------------------------------------------------------- A: shamir
 log "A: installing the shamir release"
@@ -360,6 +368,190 @@ st() { kubectl get cm openbao-status -n "$NS_B" -o jsonpath="{.data.$1}"; }
 case "$(st transitKeys)" in *audit-checkpoint*) ;; *) fail "status.transitKeys=$(st transitKeys)";; esac
 [ "$(st kmsPluginReady)" = disabled ] || fail "status.kmsPluginReady=$(st kmsPluginReady)"
 
+# ---------------------------------------------------------------- K: kmip
+log "K: a KMIP server (PyKMIP $PYKMIP_VERSION) with throwaway certificates issued by the test CA"
+kubectl apply -n "$NS_K" -f - <<EOF
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: kmip-server}
+spec:
+  secretName: kmip-server-tls
+  commonName: pykmip
+  dnsNames: [pykmip, pykmip.$NS_K, pykmip.$NS_K.svc, pykmip.$NS_K.svc.cluster.local]
+  usages: [digital signature, key encipherment, server auth]
+  # the RSA key exchange cipher PyKMIP is validated with needs an RSA server key
+  privateKey: {algorithm: RSA, size: 2048}
+  issuerRef: {name: e2e-ca, kind: ClusterIssuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: kmip-client}
+spec:
+  secretName: kmip-client-tls
+  commonName: openbao-unseal
+  usages: [digital signature, key encipherment, client auth]
+  privateKey: {algorithm: RSA, size: 2048}
+  issuerRef: {name: e2e-ca, kind: ClusterIssuer}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: pykmip-conf}
+data:
+  server.conf: |
+    [server]
+    hostname=0.0.0.0
+    port=5696
+    certificate_path=/certs/server/tls.crt
+    key_path=/certs/server/tls.key
+    ca_path=/certs/server/ca.crt
+    auth_suite=TLS1.2
+    enable_tls_client_auth=True
+    tls_cipher_suites=
+        TLS_RSA_WITH_AES_128_CBC_SHA256
+    database_path=/data/pykmip.db
+    logging_level=DEBUG
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: pykmip-data}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 100Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pykmip}
+spec:
+  selector: {app: pykmip}
+  ports: [{name: kmip, port: 5696, targetPort: 5696}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pykmip}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: pykmip}}
+  template:
+    metadata: {labels: {app: pykmip}}
+    spec:
+      containers:
+        - name: pykmip
+          image: $KMIP_SERVER_IMAGE
+          command:
+            - sh
+            - -ec
+            - |
+              pip install --no-cache-dir --root-user-action=ignore "PyKMIP==$PYKMIP_VERSION"
+              pip freeze | grep -i -E '^(pykmip|sqlalchemy|cryptography)=='
+              exec pykmip-server -f /etc/pykmip/server.conf
+          ports: [{containerPort: 5696}]
+          startupProbe: {tcpSocket: {port: 5696}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {tcpSocket: {port: 5696}, periodSeconds: 5}
+          volumeMounts:
+            - {name: conf, mountPath: /etc/pykmip}
+            - {name: server-tls, mountPath: /certs/server, readOnly: true}
+            - {name: client-tls, mountPath: /certs/client, readOnly: true}
+            - {name: data, mountPath: /data}
+      volumes:
+        - {name: conf, configMap: {name: pykmip-conf}}
+        - {name: server-tls, secret: {secretName: kmip-server-tls}}
+        - {name: client-tls, secret: {secretName: kmip-client-tls}}
+        - {name: data, persistentVolumeClaim: {claimName: pykmip-data}}
+EOF
+kubectl wait --for=condition=Ready certificate/kmip-server certificate/kmip-client -n "$NS_K" --timeout=120s
+kubectl rollout status deploy/pykmip -n "$NS_K" --timeout=600s
+log "K: PyKMIP runs with: $(kubectl logs -n "$NS_K" deploy/pykmip | grep -i -E '^(pykmip|sqlalchemy|cryptography)==' | tr '\n' ' ')"
+
+log "K: creating and activating the AES-256 wrapping key on the KMIP server (the operator's step; OpenBao never creates key material)"
+KMIP_KEY_ID=$(kubectl exec -i -n "$NS_K" deploy/pykmip -- python - <<'PY' | sed -n 's/^KEYID=//p'
+from kmip import enums
+from kmip.pie import client
+c = client.ProxyKmipClient(hostname="pykmip", port=5696, cert="/certs/client/tls.crt", key="/certs/client/tls.key",
+                           ca="/certs/server/ca.crt", ssl_version="PROTOCOL_TLSv1_2")
+with c:
+    uid = c.create(enums.CryptographicAlgorithm.AES, 256, name="openbao-seal",
+                   cryptographic_usage_mask=[enums.CryptographicUsageMask.ENCRYPT, enums.CryptographicUsageMask.DECRYPT])
+    c.activate(uid)
+    print("KEYID=" + uid)
+PY
+)
+[ -n "$KMIP_KEY_ID" ] || fail "K: the KMIP server did not return a key id"
+log "K: wrapping key id $KMIP_KEY_ID"
+kubectl get secret kmip-server-tls -n "$NS_K" -o jsonpath='{.data.ca\.crt}' | base64 -d > "$WORK/kmip-ca.crt"
+kubectl create configmap kmip-ca -n "$NS_K" --from-file=ca.crt="$WORK/kmip-ca.crt"
+
+log "K: installing the kmip-sealed release"
+{ common_values; cat <<EOF
+transit:
+  keys:
+    - {name: audit-checkpoint, type: ed25519, exportable: false}
+    - {name: sse-probe, type: aes256-gcm96, exportable: false}
+unseal:
+  mode: kmip
+  kmip:
+    endpoint: pykmip.$NS_K.svc:5696
+    kmsKeyId: "$KMIP_KEY_ID"
+    clientSecretRef: {name: kmip-client-tls}
+    caConfigMapRef: {name: kmip-ca, key: ca.crt}
+    serverName: pykmip.$NS_K.svc
+    # the one TLS 1.2 cipher the OpenBao docs name for PyKMIP
+    tls12Ciphers: TLS_RSA_WITH_AES_128_CBC_SHA256
+EOF
+} > "$WORK/values-k.yaml"
+helm install openbao "$CHART" -n "$NS_K" -f "$WORK/values-k.yaml" --wait --timeout 15m
+retry 300 all_unsealed "$NS_K" || fail "K: pods did not auto-unseal through the KMIP server"
+retry 120 has_active "$NS_K" || fail "K: no pod became active"
+log "K: all 3 pods unsealed through KMIP, with no human action; the seal stanza the server runs with:"
+kubectl get cm openbao-config -n "$NS_K" -o jsonpath='{.data.config\.hcl}' | sed -n '/^seal /,/^}/p'
+log "K: transit sign/verify round trip (helm test: consumer signs and verifies, tamper and outsider refused)"
+helm test openbao -n "$NS_K" --timeout 5m --logs | tee "$WORK/helm-test-k.log"
+grep -q 'PASS: sign and verify round trip' "$WORK/helm-test-k.log" || fail "K: the sign and verify round trip did not pass"
+grep -q 'PASS: the non-consumer ServiceAccount was refused' "$WORK/helm-test-k.log" || fail "K: the outsider was not refused"
+
+log "K: sealing by pod restart: all 3 pods are deleted and must come back unsealed through KMIP"
+kubectl delete pod -n "$NS_K" -l app.kubernetes.io/component=server --wait=true
+retry 300 all_unsealed "$NS_K" || fail "K: pods did not auto-unseal after the restart"
+retry 120 has_active "$NS_K" || fail "K: no pod became active after the restart"
+log "K: unsealed again after the restart"
+
+log "K: negative control: the KMIP server goes down, the pods restart, and none may unseal"
+kubectl scale deploy/pykmip -n "$NS_K" --replicas=0
+kubectl wait --for=delete pod -l app=pykmip -n "$NS_K" --timeout=120s
+kubectl delete pod -n "$NS_K" -l app.kubernetes.io/component=server --wait=true
+hold_end=$((SECONDS + 90))
+while [ $SECONDS -lt $hold_end ]; do
+  for i in 0 1 2; do
+    unsealed "$NS_K" "openbao-$i" && fail "K: openbao-$i is unsealed while the KMIP server is down"
+  done
+  sleep 5
+done
+log "K: for 90 seconds no pod was unsealed; pod states: $(kubectl get pod -n "$NS_K" -l app.kubernetes.io/component=server --no-headers | awk '{print $1":"$2":"$3}' | tr '\n' ' ')"
+log "K: the KMIP server returns, the pods must unseal again (the outage was the cause)"
+kubectl scale deploy/pykmip -n "$NS_K" --replicas=1
+kubectl rollout status deploy/pykmip -n "$NS_K" --timeout=600s
+retry 600 all_unsealed "$NS_K" || fail "K: pods did not unseal after the KMIP server came back"
+retry 120 has_active "$NS_K" || fail "K: no pod became active after the KMIP server came back"
+helm test openbao -n "$NS_K" --timeout 5m --logs | tee "$WORK/helm-test-k2.log"
+grep -q 'PASS: sign and verify round trip' "$WORK/helm-test-k2.log" || fail "K: the round trip did not pass after the outage"
+
+log "K: status ConfigMap"
+kubectl delete job e2e-status -n "$NS_K" --ignore-not-found
+kubectl create job e2e-status --from=cronjob/openbao-status -n "$NS_K"
+kubectl wait --for=condition=complete job/e2e-status -n "$NS_K" --timeout=300s
+[ "$(kubectl get cm openbao-status -n "$NS_K" -o jsonpath='{.data.unsealMode}')" = kmip ] || fail "K: status.unsealMode is not kmip"
+[ "$(kubectl get cm openbao-status -n "$NS_K" -o jsonpath='{.data.sealed}')" = false ] || fail "K: status.sealed is not false"
+
+log "K: init output holds only PGP ciphertext"
+kubectl get cm openbao-init-output -n "$NS_K" -o jsonpath='{.data.init-output\.json}' > "$WORK/init-k.json"
+SHARES_K=()
+for i in 0 1 2 3 4; do
+  ct=$(jq -r ".recovery_keys_b64[$i]" "$WORK/init-k.json")
+  printf '%s' "$ct" | base64 -d | gpg --list-packets 2>/dev/null | grep -q 'pubkey enc packet' || fail "K: recovery share $i is not PGP encrypted"
+  SHARES_K+=("$(decrypt_b64 "$ct" | base64 | tr -d '\n')")
+done
+for s in "${SHARES_K[@]}"; do grep -qF "$s" "$WORK/init-k.json" && fail "K: a plaintext share appears in the init output"; done
+
 # ---------------------------------------------------------------- E: CA ConfigMap
 log "E: CA ConfigMap in the consumer namespace"
 kubectl get cm openbao-ca -n "$NS_C" -o jsonpath='{.data.ca\.crt}' | grep -q 'BEGIN CERTIFICATE' || fail "E: no CA in $NS_C"
@@ -385,17 +577,19 @@ done
 log "D: ok"
 
 # ---------------------------------------------------------------- C: no key material in any Secret
-log "C: scanning every Secret of both release namespaces"
+log "C: scanning every Secret of the three release namespaces"
 scan_secrets() { # prints "ns/name" of each Secret holding a known share or a token-shaped value
   local ns name
-  for ns in "$NS_A" "$NS_B"; do
+  for ns in "$NS_A" "$NS_B" "$NS_K"; do
     for name in $(kubectl get secret -n "$ns" -o name | sed 's#secret/##'); do
       # unseal-token and root-bao-ca are the operator-supplied credential references of mode transit, by design
       [ "$ns/$name" = "$NS_B/unseal-token" ] && continue
+      # the KMIP client and server certificates are the operator-supplied credential references of mode kmip, by design
+      case "$ns/$name" in "$NS_K/kmip-client-tls"|"$NS_K/kmip-server-tls") continue;; esac
       case $name in sh.helm.release.*) continue;; esac
       kubectl get secret "$name" -n "$ns" -o json | jq -r '.data // {} | to_entries[] | .value' | while read -r v; do
         d=$(printf '%s' "$v" | base64 -d 2>/dev/null || true)
-        for s in "${SHARES_A[@]}" "${SHARES_B[@]}"; do
+        for s in "${SHARES_A[@]}" "${SHARES_B[@]}" "${SHARES_K[@]}"; do
           raw=$(printf '%s' "$s" | base64 -d 2>/dev/null | xxd -p | tr -d '\n')
           case $d in *"$s"*) echo "$ns/$name"; break;; esac
           [ -n "$raw" ] && case $d in *"$raw"*) echo "$ns/$name"; break;; esac
