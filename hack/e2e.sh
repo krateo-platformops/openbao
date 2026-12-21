@@ -25,6 +25,8 @@ NS_A=bao-shamir; NS_B=bao-transit; NS_K=bao-kmip; NS_C=e2e-consumers
 # Test-only KMIP server (never part of the chart): the interpreter image pinned by digest, PyKMIP pinned by version.
 KMIP_SERVER_IMAGE=${KMIP_SERVER_IMAGE:-mirror.gcr.io/library/python:3.11.15-slim-bookworm@sha256:d29f48a31a8b408ed19272ca1e7b10ebae13b240a27e862d3d4217c528e2e0c3}
 PYKMIP_VERSION=${PYKMIP_VERSION:-0.11.0}
+# every dependency of that PyKMIP release at the version the first green resolution used (reproducible, test only)
+PYKMIP_DEPS=${PYKMIP_DEPS:-"certifi==2026.11.20 cffi==2.1.1 charset-normalizer==3.5.3 cryptography==51.0.1 enum-compat==0.0.3 idna==3.22 pycparser==3.12 requests==2.34.2 six==1.17.0 sqlalchemy==2.1.10 typing-extensions==4.16.0 urllib3==2.8.1"}
 log() { echo "[e2e $(date -u +%T)] $*"; }
 fail() { echo "[e2e] FAIL: $*" >&2; exit 1; }
 
@@ -32,7 +34,7 @@ diag() {
   set +e
   echo "---- diagnostics"
   kubectl get pods,jobs,cronjobs,pvc,cm,certificate -A -o wide 2>&1 | grep -E 'bao-|cert-manager|e2e-' | head -80
-  echo "-- $NS_K pykmip"; kubectl logs -n "$NS_K" deploy/pykmip --tail=60 2>&1
+  echo "-- $NS_K pykmip"; kubectl logs -n "$NS_K" deploy/pykmip 2>&1 | grep -v -E "Downloading|Collecting|━" | tail -60
   for ns in $NS_A $NS_B $NS_K; do
     for j in init ca reconcile; do echo "-- $ns job/openbao-$j"; kubectl logs -n "$ns" "job/openbao-$j" --all-containers --tail=60 2>&1; done
     for i in 0 1 2; do
@@ -407,8 +409,6 @@ data:
     ca_path=/certs/server/ca.crt
     auth_suite=TLS1.2
     enable_tls_client_auth=True
-    tls_cipher_suites=
-        TLS_RSA_WITH_AES_128_CBC_SHA256
     database_path=/data/pykmip.db
     logging_level=DEBUG
 ---
@@ -443,7 +443,7 @@ spec:
             - sh
             - -ec
             - |
-              pip install --no-cache-dir --root-user-action=ignore "PyKMIP==$PYKMIP_VERSION"
+              pip install --no-cache-dir --root-user-action=ignore "PyKMIP==$PYKMIP_VERSION" $PYKMIP_DEPS
               pip freeze | grep -i -E '^(pykmip|sqlalchemy|cryptography)=='
               exec pykmip-server -f /etc/pykmip/server.conf
           ports: [{containerPort: 5696}]
