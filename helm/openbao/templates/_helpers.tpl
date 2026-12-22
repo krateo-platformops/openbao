@@ -57,6 +57,11 @@ RBAC render. Empty otherwise. Every other template starts with `if not (include 
 {{- printf "%s-csr" .Values.unseal.kmip.clientSecretRef.name -}}
 {{- end -}}
 
+{{/* The ConfigMap that carries the (public) signed certificate in phase 2. */}}
+{{- define "openbao.csrCertConfigMap" -}}
+{{- printf "%s-cert" .Values.unseal.kmip.clientSecretRef.name -}}
+{{- end -}}
+
 {{/* Rules of unseal.kmip.csr. Called from csr-request.yaml, which renders in every phase. */}}
 {{- define "openbao.validateCsr" -}}
 {{- $c := .Values.unseal.kmip.csr -}}
@@ -66,6 +71,7 @@ RBAC render. Empty otherwise. Every other template starts with `if not (include 
 {{- $u := .Values.unseal.kmip -}}
 {{- if not $u.clientSecretRef.name -}}{{ fail "unseal.kmip.csr.enabled needs unseal.kmip.clientSecretRef.name: it names the Secret the request Job creates (the private key) and the request ConfigMap <name>-csr" }}{{- end -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $u.clientSecretRef.name) -}}{{ fail "unseal.kmip.clientSecretRef.name must be a valid Secret name (lower case letters, digits, - and .)" }}{{- end -}}
+{{- if gt (len (printf "%s-%s-kmip-csr" (include "openbao.fullname" .) .Release.Namespace)) 63 -}}{{ fail (printf "the request admission policy name %s-%s-kmip-csr is longer than 63 characters: use a shorter release name, fullnameOverride or namespace" (include "openbao.fullname" .) .Release.Namespace) }}{{- end -}}
 {{- if gt (len $u.clientSecretRef.name) 240 -}}{{ fail "unseal.kmip.clientSecretRef.name is too long: the request ConfigMap adds -csr" }}{{- end -}}
 {{- if not (and $u.clientSecretRef.certKey $u.clientSecretRef.keyKey) -}}{{ fail "unseal.kmip.csr.enabled: unseal.kmip.clientSecretRef.certKey and keyKey must name the Secret keys of the certificate and the private key" }}{{- end -}}
 {{- if eq $u.clientSecretRef.certKey $u.clientSecretRef.keyKey -}}{{ fail "unseal.kmip.clientSecretRef.certKey and keyKey must differ" }}{{- end -}}
@@ -77,24 +83,17 @@ RBAC render. Empty otherwise. Every other template starts with `if not (include 
 {{- end -}}
 
 {{/* The admission policy that lets the listed ServiceAccounts create or change exactly one Secret and one ConfigMap in the
-release namespace (RBAC cannot limit `create` to a name). args: root, policy name, ServiceAccount names, Secret, ConfigMap[, "hook"]. */}}
+release namespace (RBAC cannot limit `create` to a name). args: root, policy name, ServiceAccount names, Secret, ConfigMap. */}}
 {{- define "openbao.csrPolicy" -}}
 {{- $root := index . 0 -}}{{- $name := index . 1 -}}{{- $sas := index . 2 -}}{{- $secret := index . 3 -}}{{- $cm := index . 4 -}}
 {{- $ns := $root.Release.Namespace -}}
 {{- $users := list -}}
 {{- range $sas -}}{{- $users = append $users (printf "'system:serviceaccount:%s:%s'" $ns .) -}}{{- end -}}
-{{- $hook := gt (len .) 5 }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ $name }}
   labels: {{- include "openbao.labels" $root | nindent 4 }}
-  {{- if $hook }}
-  annotations:
-    helm.sh/hook: pre-install,pre-upgrade
-    helm.sh/hook-weight: "-20"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-  {{- end }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -119,12 +118,6 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ $name }}
   labels: {{- include "openbao.labels" $root | nindent 4 }}
-  {{- if $hook }}
-  annotations:
-    helm.sh/hook: pre-install,pre-upgrade
-    helm.sh/hook-weight: "-20"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-  {{- end }}
 spec:
   policyName: {{ $name }}
   validationActions: ["Deny"]

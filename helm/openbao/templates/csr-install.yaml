@@ -2,50 +2,23 @@
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 {{- $u := .Values.unseal.kmip -}}
-{{- $secret := $u.clientSecretRef.name -}}
 {{- $cm := include "openbao.csrConfigMap" . -}}
-{{- $sa := printf "%s-kmip-cert" $fn -}}
-{{- $hook := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" -}}
-# Phase 2 of unseal.kmip.csr: a hook that runs BEFORE the platform is installed or upgraded. It refuses a certificate
-# that does not belong to the published request or has expired (the release then fails with the reason in the Job log)
-# and otherwise adds it to the Secret that already holds the private key. Its ServiceAccount may only patch that Secret.
+# Phase 2 of unseal.kmip.csr. The signed certificate is PUBLIC, so it never goes into the Secret that holds the private key:
+# it is rendered into its own ConfigMap, and the server pods mount the key (from the Secret) and the certificate (from this
+# ConfigMap) together as one projected volume under the same file names. Nothing here can read or write a Secret.
 apiVersion: v1
-kind: ServiceAccount
+kind: ConfigMap
 metadata:
-  name: {{ $sa }}
+  name: {{ include "openbao.csrCertConfigMap" . }}
   namespace: {{ $ns }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
-  annotations:
-    {{- toYaml (merge (dict "helm.sh/hook-weight" "-30") $hook) | nindent 4 }}
+data:
+  {{ $u.clientSecretRef.certKey }}: |
+    {{- $u.csr.certificate | trim | nindent 4 }}
 ---
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $sa }}
-  namespace: {{ $ns }}
-  labels: {{- include "openbao.labels" . | nindent 4 }}
-  annotations:
-    {{- toYaml (merge (dict "helm.sh/hook-weight" "-30") $hook) | nindent 4 }}
-rules:
-  - apiGroups: [""]
-    resources: [secrets]
-    resourceNames: [{{ $secret | quote }}]
-    verbs: [patch]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $sa }}
-  namespace: {{ $ns }}
-  labels: {{- include "openbao.labels" . | nindent 4 }}
-  annotations:
-    {{- toYaml (merge (dict "helm.sh/hook-weight" "-30") $hook) | nindent 4 }}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
-subjects:
-  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
----
-{{ include "openbao.csrPolicy" (list . (printf "%s-%s-kmip-cert" $fn $ns) (list $sa) $secret $cm "hook") }}
----
+# Runs BEFORE the install or upgrade: refuses a certificate that was not issued for the key of the published request, an expired one
+# and anything that holds a private key, so the release fails with the reason in this Job's log. It has no ServiceAccount token and
+# no rights at all: the request comes from a ConfigMap volume, the certificate from the Job's own environment.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -53,7 +26,9 @@ metadata:
   namespace: {{ $ns }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
   annotations:
-    {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 300
@@ -64,14 +39,14 @@ spec:
         app.kubernetes.io/component: kmip-cert
     spec:
       restartPolicy: Never
-      serviceAccountName: {{ $sa }}
+      automountServiceAccountToken: false
       {{- include "openbao.imagePullSecrets" . | nindent 6 }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 100
         runAsGroup: 1000
         seccompProfile: {type: RuntimeDefault}
-      initContainers:
+      containers:
         - name: verify
           image: {{ include "openbao.opensslImage" . | quote }}
           imagePullPolicy: {{ .Values.opensslImage.pullPolicy }}
@@ -87,28 +62,9 @@ spec:
           volumeMounts:
             - {name: work, mountPath: /work}
             - {name: request, mountPath: /csr, readOnly: true}
-      containers:
-        - name: install
-          image: {{ include "openbao.toolsImage" . | quote }}
-          imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
-          command: [sh, -c]
-          args: [{{ .Files.Get "files/csr/install.sh" | quote }}]
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
-          env:
-            - {name: SECRET_NAME, value: {{ $secret | quote }}}
-            - {name: CERT_KEY, value: {{ $u.clientSecretRef.certKey | quote }}}
-            - {name: NAMESPACE, value: {{ $ns | quote }}}
-            - {name: HOME, value: /tmp}
-          volumeMounts:
-            - {name: work, mountPath: /work}
-            - {name: tmp, mountPath: /tmp}
       volumes:
         - name: work
           emptyDir: {medium: Memory, sizeLimit: 1Mi}
-        - {name: tmp, emptyDir: {}}
         - name: request
           configMap:
             name: {{ $cm | quote }}

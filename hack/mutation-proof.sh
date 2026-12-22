@@ -95,10 +95,16 @@ mutate "csr: policy allows one ConfigMap name" $CT $H "\"request.resource.resour
 mutate "csr: policy matches the ServiceAccount" $CT $H '"request.userInfo.username in [%s]"' '"true || request.userInfo.username in [%s]"'
 mutate "csr: policy denies"                  $CT $H 'validationActions: ["Deny"]' 'validationActions: ["Audit"]'
 mutate "csr: image is pinned by digest"      $CT values.yaml '  digest: "sha256:72ac6c059a033219aa3360ed623af5f77e875f03e8ed652c6a122b40c940e272"' '  digest: ""'
-mutate "csr: install may only patch"         $CT templates/csr-install.yaml '    resourceNames: [{{ $secret | quote }}]
-    verbs: [patch]' '    resourceNames: [{{ $secret | quote }}]
-    verbs: [get, patch]'
-mutate "csr: the check runs before install"  $CT templates/csr-install.yaml '"helm.sh/hook" "pre-install,pre-upgrade"' '"helm.sh/hook" "post-install,post-upgrade"'
+mutate "csr: the check runs before install"  $CT templates/csr-install.yaml 'helm.sh/hook: pre-install,pre-upgrade' 'helm.sh/hook: post-install,post-upgrade'
+mutate "csr: the check job has no API token" $CT templates/csr-install.yaml 'automountServiceAccountToken: false' 'automountServiceAccountToken: true'
+mutate "csr: the certificate is in its ConfigMap" $CT templates/csr-install.yaml '{{- $u.csr.certificate | trim | nindent 4 }}' '{{- "x" | nindent 4 }}'
+mutate "csr: pods mount the certificate from the ConfigMap" $CT templates/_unseal.tpl '- configMap: {name: {{ include "openbao.csrCertConfigMap" . | quote }}' '- configMap: {name: "wrong"'
+mutate "csr: the key stays in the Secret"    $CT templates/_unseal.tpl '- secret: {name: {{ $u.clientSecretRef.name | quote }}, items: [{key: {{ $u.clientSecretRef.keyKey | quote }}' '- secret: {name: {{ $u.clientSecretRef.name | quote }}, items: [{key: "wrong"'
+mutate "csr: a new certificate restarts the pods" $CT templates/statefulset.yaml 'checksum/kmip-client-cert: {{ .Values.unseal.kmip.csr.certificate | trim | sha256sum }}' 'checksum/kmip-client-cert: constant'
+mutate "csr: the status job reads the ConfigMap" $CT templates/status-cronjob.yaml '{{- if include "openbao.csrInstall" . }}
+              configMap:' '{{- if false }}
+              configMap:'
+mutate "csr: policy name length is checked" $CR $H '.Release.Namespace)) 63 -}}' '.Release.Namespace)) 6300 -}}'
 
 # the scripts: hack/test-csr.sh must fail when a rule of a script is disabled
 csr_scripts="$here/helm/openbao/files/csr"
@@ -119,10 +125,9 @@ PYEND
 csr_mutate "csr script: key must match the request" verify.sh '[ "$want" != "$have" ]' '[ "$want" = "" ]'
 csr_mutate "csr script: expired is refused"        verify.sh 'if ! openssl x509 -in "$W/leaf.pem" -noout -checkend 0 >/dev/null; then' 'if false; then'
 csr_mutate "csr script: private key is refused"    verify.sh '*"PRIVATE KEY"*)' '*"NOPE"*)'
-csr_mutate "csr script: an existing Secret is kept" publish.sh 'if grep -q -i -E "already ?exists" "$err"; then' 'if false; then'
+csr_mutate "csr script: an existing Secret is kept" publish.sh 'if grep -q "(AlreadyExists)" "$err"; then' 'if false; then'
 csr_mutate "csr script: the key file is removed"   publish.sh '  rm -f "$W/key.pem"
   kubectl create configmap' '  kubectl create configmap'
-csr_mutate "csr script: certificate goes to certKey" install.sh '"$CERT_KEY" "$b64"' '"tls.key" "$b64"'
 
 # the expiry check itself: disabling the threshold, or reading the wrong value, must fail hack/test-certcheck.sh
 control_lib="$here/helm/openbao/files/kmip-cert.sh"
@@ -142,7 +147,9 @@ PY
 cert_mutate "cert: warning threshold" '[ "$CERT_DAYS_LEFT" -lt "$1" ]' '[ "$CERT_DAYS_LEFT" -lt 0 ]'
 cert_mutate "cert: the date is named" 'expires at $CERT_NOT_AFTER (' 'expires at soon ('
 cert_mutate "cert: unreadable is a failure" 'could not be read (expiry unknown)' 'could not be read (expiry unknown)"; return 0; echo "'
-mutate "cert: status job mounts the certificate only" kmip_test.yaml templates/status-cronjob.yaml 'items: [{key: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}, path:' 'items: [{key: {{ .Values.unseal.kmip.clientSecretRef.keyKey | quote }}, path:'
+mutate "cert: status job mounts the certificate only" kmip_test.yaml templates/status-cronjob.yaml 'secretName: {{ .Values.unseal.kmip.clientSecretRef.name | quote }}
+                items: [{key: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}, path:' 'secretName: {{ .Values.unseal.kmip.clientSecretRef.name | quote }}
+                items: [{key: {{ .Values.unseal.kmip.clientSecretRef.keyKey | quote }}, path:'
 
 rm -rf "$work"
 [ "$fail" -eq 0 ] && echo "every rule is killed by its mutation" || { echo "SOME RULE IS NOT PROVEN"; exit 1; }

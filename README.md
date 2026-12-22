@@ -95,7 +95,11 @@ Some KMIP services sign the client certificate from a certificate request, so th
 2. Sign the request (`kubectl get cm <name>-csr -n <ns> -o jsonpath='{.data.request\.csr}'`) with your KMIP service. The certificate it
    returns is public. Run `helm upgrade ... -f my-values.yaml --set-file unseal.kmip.csr.certificate=cert.pem` with the full kmip values:
    a hook first checks that the certificate belongs to the request's key and has not expired (otherwise the release fails and the hook's
-   log says why), stores it in the Secret, and the platform installs. The request Job and its RBAC disappear with that upgrade.
+   log says why), and the platform installs with the certificate in its own ConfigMap `<name>-cert`, mounted next to the key (the
+   certificate is public and never enters the Secret, so nothing can read the key through it). The request Job and its RBAC disappear
+   with that upgrade. A new certificate for the same key: `helm upgrade` with it again; the pods restart.
+
+If the Secret exists but the ConfigMap `<name>-csr` is lost, the Job fails and says so: delete the Secret (only if nothing uses the key) and run step 1 again, or restore the ConfigMap from a copy of the request.
 
 | Value | Default | Meaning |
 | --- | --- | --- |
@@ -106,6 +110,8 @@ Some KMIP services sign the client certificate from a certificate request, so th
 | `unseal.kmip.csr.subject.organization` | `""` | subject O, omitted when empty |
 | `unseal.kmip.clientSecretRef.name` | (required) | the one name: the key Secret, and `<name>-csr` for the request |
 | `opensslImage` | `alpine/openssl`, pinned by tag and digest | used only by phase 1 and the check in phase 2 |
+
+The admission policy is named `<fullname>-<namespace>-kmip-csr`; a name over 63 characters is refused at render time.
 
 The Job's ServiceAccount may create Secrets and ConfigMaps but has no get, list or watch on Secrets, and a `ValidatingAdmissionPolicy`
 limits it to exactly that one Secret name and one ConfigMap name (RBAC cannot restrict `create` to a name). The cluster must serve

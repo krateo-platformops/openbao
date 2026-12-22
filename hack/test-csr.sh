@@ -41,32 +41,20 @@ cat > "$work/bin/kubectl" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$STUB_LOG"
 case "$1 $2" in
-  "create secret")
-    [ -e "$STUB_DIR/exists" ] && { echo 'error: failed to create secret secrets "x" already exists' >&2; exit 1; }
-    [ -e "$STUB_DIR/forbidden" ] && { echo 'Error from server (Forbidden): denied by policy' >&2; exit 1; }
+  "create secret") printf 'apiVersion: v1\nkind: Secret\n' ;;   # the --dry-run=client manifest
+  "create -n")                                                # kubectl create -n NS -f - : the real API texts
+    cat > /dev/null
+    [ -e "$STUB_DIR/exists" ] && { echo 'Error from server (AlreadyExists): error when creating "STDIN": secrets "x" already exists' >&2; exit 1; }
+    [ -e "$STUB_DIR/exists-client-wording" ] && { echo 'error: failed to create secret secrets "x" already exists' >&2; exit 1; }
+    [ -e "$STUB_DIR/forbidden" ] && { echo 'Error from server (Forbidden): error when creating "STDIN": secrets "x" is forbidden: denied by policy' >&2; exit 1; }
     exit 0 ;;
   "get configmap") [ -e "$STUB_DIR/cm" ] ;;
   "create configmap") echo "kind: ConfigMap" ;;
   "apply -n") cat >/dev/null ;;
-  "patch secret") [ -e "$STUB_DIR/nosecret" ] && { echo 'Error from server (NotFound)' >&2; exit 1; }; exit 0 ;;
   *) exit 0 ;;
 esac
 STUB
 chmod +x "$work/bin/kubectl"
-cat > "$work/bin/curl" <<'STUB'
-#!/bin/sh
-echo "curl $*" >> "$STUB_LOG"
-cat > "$STUB_DIR/hdr"
-out=; data=
-while [ $# -gt 0 ]; do
-  case "$1" in -o) out=$2; shift;; --data-binary) data=${2#@}; shift;; esac
-  shift
-done
-[ -n "$data" ] && cp "$data" "$STUB_DIR/body"
-if [ -e "$STUB_DIR/nosecret" ]; then echo '{"kind":"Status","reason":"NotFound"}' > "$out"; printf 404; else echo '{"kind":"Secret","data":{"tls.key":"SECRETKEYDATA"}}' > "$out"; printf 200; fi
-STUB
-chmod +x "$work/bin/curl"
-mkdir -p "$work/sa"; echo tok-123 > "$work/sa/token"; echo ca > "$work/sa/ca.crt"
 export STUB_DIR="$work/stub" STUB_LOG="$work/stub/log" PATH="$work/bin:$PATH"
 reset_stub() { rm -rf "$work/stub"; mkdir -p "$work/stub"; }
 
@@ -103,6 +91,10 @@ reset_stub; touch "$STUB_DIR/forbidden"; gen "$work/g4" ecdsa-p256
 out=$(publish "$work/g4" 2>&1) && rc=0 || rc=$?
 if [ "$rc" -eq 1 ] && echo "$out" | grep -q 'denied by policy' && [ ! -e "$work/g4/key.pem" ]; then ok "publish: another refusal (admission policy) is shown and the key file removed"; else bad "publish forbidden (rc=$rc)"; fi
 
+reset_stub; touch "$STUB_DIR/exists-client-wording"; gen "$work/g5" ecdsa-p256
+out=$(publish "$work/g5" 2>&1) && rc=0 || rc=$?
+if [ "$rc" -eq 1 ] && echo "$out" | grep -q 'already exists' && [ ! -e "$work/g5/key.pem" ] && ! grep -q '^create configmap\|^apply' "$STUB_LOG"; then ok "publish: kubectl's own wording is not mistaken for the API reason (a failure, nothing published, key dropped)"; else bad "publish client wording (rc=$rc): $out"; fi
+
 # ---- verify
 d="$work/v"; mkdir -p "$d/csr" "$d/w"; gen "$work/vk" ecdsa-p256
 cp "$work/vk/request.csr" "$d/csr/request.csr"
@@ -131,20 +123,6 @@ mv "$d/csr/gone" "$d/csr/request.csr"
 { cat "$work/good.pem"; cat "$work/ca/ca.crt"; } > "$work/chain.pem"
 out=$(verify "$work/chain.pem") && rc=0 || rc=$?
 [ "$rc" -eq 0 ] && ok "verify: a chain with the leaf first is accepted" || bad "verify chain (rc=$rc): $out"
-
-# ---- install
-reset_stub; cp "$work/good.pem" "$d/w/cert.pem"
-out=$(WORK_DIR="$d/w" SA_DIR="$work/sa" SECRET_NAME=kmip-client CERT_KEY=tls.crt NAMESPACE=ns sh "$s/install.sh" 2>&1) && rc=0 || rc=$?
-want=$(base64 < "$work/good.pem" | tr -d '\n')
-if [ "$rc" -eq 0 ] && grep -q 'curl .*-X PATCH .*application/merge-patch+json' "$STUB_LOG" && grep -q 'api/v1/namespaces/ns/secrets/kmip-client$' "$STUB_LOG" && [ "$(cat "$STUB_DIR/body")" = "{\"data\":{\"tls.crt\":\"$want\"}}" ]; then ok "install: the certificate is sent as a raw merge patch to that one Secret under certKey"; else bad "install (rc=$rc): $out"; fi
-grep -q 'tok-123' "$STUB_LOG" && bad "install put the token on a command line"
-grep -q 'Bearer tok-123' "$STUB_DIR/hdr" || bad "install did not send the token as a header on stdin"
-case "$out" in *SECRETKEYDATA*) bad "install printed the object the API returned";; esac
-[ -e "$d/w/patch.out" ] && bad "install left the API answer on disk"
-grep -E '^kubectl (get|describe|patch) secret' "$STUB_LOG" >/dev/null && bad "install used kubectl on the Secret (it reads first)"
-reset_stub; touch "$STUB_DIR/nosecret"
-out=$(WORK_DIR="$d/w" SA_DIR="$work/sa" SECRET_NAME=kmip-client CERT_KEY=tls.crt NAMESPACE=ns sh "$s/install.sh" 2>&1) && rc=0 || rc=$?
-if [ "$rc" -ne 0 ] && echo "$out" | grep -q 'request phase has not run'; then ok "install: a missing Secret fails with the reason"; else bad "install no secret (rc=$rc)"; fi
 
 # ---- the scripts never print or trace the key
 if grep -nE 'set -x|set -o xtrace|(cat|echo|printf|base64)[^|#]*key\.pem|(cat|echo|printf)[^|#]*\$KEY_PEM' "$s"/*.sh; then bad "a csr script prints or traces the key"; else ok "no csr script prints or traces the key"; fi

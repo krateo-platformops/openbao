@@ -117,9 +117,16 @@ phases, so nobody has to create or see the key.
 - *Phase 2* (`helm upgrade` with the certificate as a value, for example `--set-file unseal.kmip.csr.certificate=cert.pem`, together with the
   rest of the kmip values): the platform renders and a `pre-install,pre-upgrade` hook runs first. It refuses the release, with the reason in
   the hook's log, unless the value is a certificate (never a private key), was issued for the key behind the published request (the public
-  keys are compared; the private key is not read) and has not expired. Otherwise it patches the certificate into the Secret under `certKey`
-  (its ServiceAccount may only `patch` that one Secret, with no `get`; `kubectl patch` reads first, so the script sends the merge patch as a raw API request. The API answers a patch with the whole object, key included: the script writes that answer to a file it deletes unread and never prints it). The request Job, its RBAC and its policy are removed by the same
+  keys are compared; the private key is not read) and has not expired. The hook has no ServiceAccount token and no rights at all. The
+  certificate is public, so it never enters the Secret: the chart renders it into its own ConfigMap `<name>-cert`, and the server pods mount
+  the key (from the Secret) and the certificate (from that ConfigMap) as one projected volume under the usual file names. A write to a Secret
+  returns the whole object, so the right to patch the Secret would be the right to read the key; keeping the certificate out of it means no
+  ServiceAccount of the release has any right on that Secret. A checksum of the certificate on the pod template restarts the pods when it
+  changes, and the status Job reads the certificate from the ConfigMap. The request Job, its RBAC and its policy are removed by the same
   upgrade: nothing permanent remains for a one-time task. That `helm upgrade` is the only manual step inside the cluster.
+- *Getting out when the request ConfigMap is lost* (the Secret exists, `<name>-csr` does not): the Job cannot rebuild the request from the key
+  without reading the Secret, which it may not do, so it fails with that message. If nothing uses the key yet, delete the Secret `<name>` and
+  run phase 1 again; if something does, restore the ConfigMap from a copy of the request you kept.
 - *Renewal*: the running release keeps its servers, so do not switch phase 1 on in it. Install a second throwaway release of the chart in
   the same namespace with `csr.enabled`, a **new** `clientSecretRef.name` and nothing else (phase 1 renders no server), sign its request,
   then `helm upgrade` the real release with the new name and certificate; the pods read the files at start, so roll them one at a time as
@@ -392,7 +399,8 @@ then takes the KMIP server down and requires that no pod unseals for 90 seconds,
 (L) requests the client certificate in the cluster (`unseal.kmip.csr`) and unseals through the same KMIP server with it: phase 1 installs
 only the request Job (no server), the Secret holds the key only, a rerun leaves it untouched, impersonation proves the RBAC and the
 admission policy, the test CA signs the request, a certificate for another key is refused before anything is installed, phase 2 installs
-the platform and all pods unseal, and the request objects are gone;
+the platform and all pods unseal, the request objects are gone, no ServiceAccount of the release may read or change the Secret
+(SubjectAccessReviews), and a second valid certificate for the same key restarts the pods, which unseal again;
 (E) checks the CA ConfigMap in the consumer namespace. It is what settles the PGP file
 format accepted by `-pgp-keys` and that the kubectl image has a shell.
 

@@ -120,52 +120,73 @@ tests:
     asserts:
       - equal: {path: "spec.template.spec.initContainers[0].env[0].value", value: rsa-3072}
       - equal: {path: "spec.template.spec.initContainers[0].env[1].value", value: "/CN=openbao-seal/O=Example Org"}
-  - it: phase 2 (certificate given) renders the platform and the checking hook, and no request Job
+  - it: phase 2 (certificate given) renders the platform, the public certificate ConfigMap and only the checking hook
     values: [../ci/values-kmip-csr-cert.yaml]
     asserts:
       - hasDocuments: {count: 0}
         template: templates/csr-request.yaml
-      - hasDocuments: {count: 6}
+      - hasDocuments: {count: 2}
         template: templates/csr-install.yaml
       - hasDocuments: {count: 1}
         template: templates/statefulset.yaml
-  - it: phase 2 hook runs before install and upgrade, and its ServiceAccount may patch only the one Secret (no get)
+  - it: phase 2 puts the certificate in its own ConfigMap, never in the Secret, under certKey
+    values: [../ci/values-kmip-csr-cert.yaml]
+    template: templates/csr-install.yaml
+    documentIndex: 0
+    asserts:
+      - isKind: {of: ConfigMap}
+      - equal: {path: metadata.name, value: kmip-client-cert}
+      - matchRegex: {path: 'data["tls.crt"]', pattern: '^-----BEGIN CERTIFICATE-----'}
+      - notMatchRegex: {path: 'data["tls.crt"]', pattern: 'PRIVATE KEY'}
+  - it: phase 2 has no ServiceAccount, Role or policy, so the hook has no rights at all and no API token
     values: [../ci/values-kmip-csr-cert.yaml]
     template: templates/csr-install.yaml
     documentIndex: 1
     asserts:
-      - isKind: {of: Role}
-      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "pre-install,pre-upgrade"}
-      - equal:
-          path: rules
-          value:
-            - {apiGroups: [""], resources: [secrets], resourceNames: [kmip-client], verbs: [patch]}
-  - it: phase 2 Job checks the certificate against the request before the install step, from the public value
-    values: [../ci/values-kmip-csr-cert.yaml]
-    template: templates/csr-install.yaml
-    documentIndex: 5
-    asserts:
       - isKind: {of: Job}
       - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "pre-install,pre-upgrade"}
-      - equal: {path: "spec.template.spec.initContainers[0].name", value: verify}
-      - equal: {path: "spec.template.spec.initContainers[0].env[0]", value: {name: CM_NAME, value: kmip-client-csr}}
-      - matchRegex: {path: "spec.template.spec.initContainers[0].env[1].value", pattern: '^-----BEGIN CERTIFICATE-----'}
-      - equal: {path: "spec.template.spec.containers[0].env[1]", value: {name: CERT_KEY, value: tls.crt}}
-      - equal: {path: "spec.template.spec.volumes[2].configMap.name", value: kmip-client-csr}
-  - it: phase 2 policy is the same one-Secret rule for the install ServiceAccount, as a hook
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - notExists: {path: spec.template.spec.serviceAccountName}
+      - equal: {path: 'spec.template.spec.containers[0].name', value: verify}
+      - equal: {path: 'spec.template.spec.containers[0].env[0]', value: {name: CM_NAME, value: kmip-client-csr}}
+      - matchRegex: {path: 'spec.template.spec.containers[0].env[1].value', pattern: '^-----BEGIN CERTIFICATE-----'}
+      - equal: {path: 'spec.template.spec.volumes[1].configMap.name', value: kmip-client-csr}
+  - it: phase 2 servers mount the key from the Secret and the certificate from the ConfigMap as one projected volume
     values: [../ci/values-kmip-csr-cert.yaml]
-    template: templates/csr-install.yaml
-    documentIndex: 3
+    template: templates/statefulset.yaml
     asserts:
-      - isKind: {of: ValidatingAdmissionPolicy}
-      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "pre-install,pre-upgrade"}
-      - equal:
-          path: spec.matchConditions[0].expression
-          value: "request.userInfo.username in ['system:serviceaccount:krateo-system:openbao-kmip-cert']"
-      - equal:
-          path: spec.validations[0].expression
-          value: "request.resource.resource != 'secrets' || object.metadata.name == 'kmip-client'"
-  - it: off (the default) renders no request object and the normal platform
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: unseal-kmip-client
+            projected:
+              defaultMode: 288
+              sources:
+                - secret: {name: kmip-client, items: [{key: tls.key, path: tls.key}]}
+                - configMap: {name: kmip-client-cert, items: [{key: tls.crt, path: tls.crt}]}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: unseal-kmip-client, mountPath: /openbao/unseal/kmip/client, readOnly: true}
+  - it: phase 2 restarts the pods when the certificate changes (checksum of the certificate only)
+    values: [../ci/values-kmip-csr-cert.yaml]
+    template: templates/statefulset.yaml
+    asserts:
+      - matchRegex: {path: 'spec.template.metadata.annotations["checksum/kmip-client-cert"]', pattern: '^[a-f0-9]{64}$'}
+  - it: a different certificate gives a different checksum
+    values: [../ci/values-kmip-csr-cert.yaml]
+    template: templates/statefulset.yaml
+    set:
+      unseal.kmip.csr.certificate: "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n"
+    asserts:
+      - notEqual: {path: 'spec.template.metadata.annotations["checksum/kmip-client-cert"]', value: "5843e9ec8d4f5d435afbbe671423b066734a04e56eba0bc1b9d63f021f79b2c7"}
+  - it: phase 2 status job reads the certificate from the ConfigMap, not the Secret
+    values: [../ci/values-kmip-csr-cert.yaml]
+    template: templates/status-cronjob.yaml
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          content: {name: kmip-cert, configMap: {name: kmip-client-cert, items: [{key: tls.crt, path: tls.crt}]}}
+  - it: off (the default) renders no request object and the normal platform with both files from the Secret
     values: [../ci/values-kmip.yaml]
     asserts:
       - hasDocuments: {count: 0}
@@ -173,4 +194,7 @@ tests:
       - hasDocuments: {count: 0}
         template: templates/csr-install.yaml
       - hasDocuments: {count: 1}
+        template: templates/statefulset.yaml
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/kmip-client-cert"]
         template: templates/statefulset.yaml

@@ -79,9 +79,15 @@ spec:
             {{- if eq .Values.unseal.mode "kmip" }}
             # the certificate only: the private key of the Secret is not projected into this pod
             - name: kmip-cert
+              {{- if include "openbao.csrInstall" . }}
+              configMap:
+                name: {{ include "openbao.csrCertConfigMap" . | quote }}
+                items: [{key: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}, path: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}}]
+              {{- else }}
               secret:
                 secretName: {{ .Values.unseal.kmip.clientSecretRef.name | quote }}
                 items: [{key: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}, path: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}}]
+              {{- end }}
             {{- end }}
             - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
             - name: tls
