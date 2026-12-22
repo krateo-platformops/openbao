@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.2.0
+
+### Before you upgrade
+
+An install with `networkPolicy.egress.enabled: true` must choose how the Kubernetes API is reached, or the render fails and names `networkPolicy.egress.apiServer.mode`. Egress used to open ports 443 and 6443 to every destination; it no longer opens anything by default. Set one of:
+
+- `networkPolicy.egress.apiServer: {mode: address, cidrs: [<API server address>/32]}` (ports default to 443; add `ports` for another port).
+- `networkPolicy.egress.apiServer: {mode: port, ports: [6443]}` for clusters where the API server address is on every node, so an address rule never selects it (measured on Cilium). 443 is refused here, and `cidrs` must be empty.
+
+A `networkPolicy.egress.extra` entry that lists port 443 and has neither `cidr` nor `namespace` is now refused (it opened the whole Internet); give it a destination. Other ports without a destination still render. Installs with egress off (the default) need nothing.
+
+### Added
+
+- `unseal.kmip.csr` (default off): the KMIP client private key is created inside the cluster and never seen. Phase 1 (`csr.enabled`, no certificate) renders only a one-time Job, its RBAC and a denying `ValidatingAdmissionPolicy`; the Job stores the key as the Secret `clientSecretRef.name` (key only, memory volume, never printed) and publishes the certificate request in the ConfigMap `<name>-csr`. Phase 2 (`csr.certificate`, public) installs the platform after a hook (no ServiceAccount token, no rights) has checked the certificate against the request's key and its expiry; the certificate goes into its own ConfigMap `<name>-cert` and the pods mount key (Secret) and certificate (ConfigMap) as one projected volume, restarting when the certificate changes. No ServiceAccount of the release has any right on the key Secret. Never replaces an existing Secret. New values: `unseal.kmip.csr.{enabled,certificate,keyType,subject}` and `opensslImage` (pinned by digest). Covered by unit tests, `hack/test-csr.sh`, a mutation per rule and the kind e2e (a rerun leaves the key, a certificate for another key is refused, OpenBao unseals with the signed certificate). No change for installs that do not set `csr.enabled`.
+- `networkPolicy.egress.apiServer` (`mode: address | port`, `cidrs`, `ports`; no default, required when egress is on): the explicit choice of how the Kubernetes API is reached, replacing the fixed 443 and 6443 rule. The README and design notes say that an empty `kmipTo` allows the KMIP port to any destination.
+- `backup.image` and `kmsPlugin.image` are pinned by digest.
+
+### Changed
+
+- `values.schema.json` is smaller: descriptions are one sentence each and the schema is not split into `$defs`.
+
+## 0.1.0
+
+
 ### Before you upgrade
 
 An empty credential reference is no longer accepted silently; the render fails and names the key. Each of these
@@ -19,7 +43,6 @@ Setting a workload identity value (`gcpServiceAccount`, `roleArn`, `clientId`, `
 - `unseal.mode: kmip`: OpenBao's built-in KMIP seal (no plugin) for any KMIP 1.2+ key service with Encrypt/Decrypt. Required: `unseal.kmip.endpoint`, `kmsKeyId`, `clientSecretRef.name`; optional CA by `caSecretRef` or `caConfigMapRef`, `serverName`, `timeout`, `encryptAlg`, `tls12Ciphers`. The client certificate and key are only ever a referenced Secret mounted as files; rotation means restarting the pods (documented in `docs/design.md`). Proven by a real auto-unseal against a PyKMIP server in the kind e2e, including a negative control (server down: stays sealed; back: unseals).
 - `unseal.mode: custom`: a generic seal. `unseal.custom.type`, `settings` (plain strings; credential-looking names and key material are refused), `secretFiles` (Secret key mounted as a file, the setting points at it), `secretEnv` (Secret key as an environment variable) and an optional `plugin` declared like the other modes. A type that has its own mode is refused so the typed rules cannot be bypassed.
 - Mode `kmip`: the status Job reads only the client certificate file, writes `kmipClientCertNotAfter` and `kmipClientCertDaysLeft` into the status ConfigMap and fails (the Job only, never the servers) when fewer than `unseal.kmip.clientCertificate.warnDays` (default 30) days are left, naming the date. Covered by `hack/test-certcheck.sh` (5 days fails, 90 days passes) and by a certificate rotation in the e2e.
-- `unseal.kmip.csr` (default off): the KMIP client private key is created inside the cluster and never seen. Phase 1 (`csr.enabled`, no certificate) renders only a one-time Job, its RBAC and a denying `ValidatingAdmissionPolicy`; the Job stores the key as the Secret `clientSecretRef.name` (key only, memory volume, never printed) and publishes the certificate request in the ConfigMap `<name>-csr`. Phase 2 (`csr.certificate`, public) installs the platform after a hook (no ServiceAccount token, no rights) has checked the certificate against the request's key and its expiry; the certificate goes into its own ConfigMap `<name>-cert` and the pods mount key (Secret) and certificate (ConfigMap) as one projected volume, restarting when the certificate changes. No ServiceAccount of the release has any right on the key Secret. Never replaces an existing Secret. New values: `unseal.kmip.csr.{enabled,certificate,keyType,subject}` and `opensslImage` (pinned by digest). Covered by unit tests, `hack/test-csr.sh`, a mutation per rule and the kind e2e (a rerun leaves the key, a certificate for another key is refused, OpenBao unseals with the signed certificate). No change for installs that do not set `csr.enabled`.
 - `unseal.<gcpckms|awskms|azurekeyvault>.ambientIdentity` and `backup.s3.ambientIdentity` (default `false`): the explicit choice of the platform identity.
 - `networkPolicy.egress` (`enabled`, `kmipTo`, `extra`; default off, so egress stays unrestricted as before): when on, server pods may reach DNS, peers, the Kubernetes API, the KMIP endpoint's port and the listed extras.
 - `hack/mutation-proof.sh`, run by `hack/test.sh`: every new render-time rule is disabled one at a time and its unit tests must then fail.

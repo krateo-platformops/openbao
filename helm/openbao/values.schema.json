@@ -1109,10 +1109,40 @@
         "egress": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Off by default: the server pods then have no egress restriction.",
+          "description": "Off by default: the server pods then have no egress restriction. When on, apiServer is required.",
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "apiServer": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How the Kubernetes API is reached: mode address (cidrs, ports default 443) or mode port (ports, not 443, no cidrs).",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "address",
+                    "port"
+                  ]
+                },
+                "cidrs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F:.]+/[0-9]+$"
+                  }
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                }
+              }
             },
             "kmipTo": {
               "type": "array",

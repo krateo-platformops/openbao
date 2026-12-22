@@ -61,10 +61,8 @@ spec:
       ports:
         - {protocol: TCP, port: 8200}
         - {protocol: TCP, port: 8201}
-    # the Kubernetes API (service registration, Kubernetes auth token review)
-    - ports:
-        - {protocol: TCP, port: 443}
-        - {protocol: TCP, port: 6443}
+    # the Kubernetes API (service registration, Kubernetes auth token review): the explicit choice in egress.apiServer
+    {{- include "openbao.egressApiRule" . | nindent 4 }}
     {{- if eq .Values.unseal.mode "kmip" }}
     {{- $port := int (trimPrefix ":" (regexFind ":[0-9]+$" .Values.unseal.kmip.endpoint)) }}
     # the KMIP endpoint
@@ -86,6 +84,7 @@ spec:
     {{- end }}
     {{- end }}
     {{- range $eg.extra }}
+    {{- if not (or .cidr .namespace) }}{{- if has "443" (.ports | toStrings) }}{{ fail "networkPolicy.egress.extra: an entry with ports but neither cidr nor namespace opens them to every destination; port 443 that way would open the whole Internet, so give it a cidr or a namespace (other ports without a destination are allowed)" }}{{- end }}{{- end }}
     - {{- if or .cidr .namespace }}
       to:
         {{- if .cidr }}

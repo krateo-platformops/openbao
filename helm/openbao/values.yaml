@@ -249,10 +249,20 @@ networkPolicy:
   extraIngress: []
   # - namespace: krateo-system
   # - cidr: 10.0.0.0/24
-  # Off: the server pods are not egress restricted. On: egress is DNS, the peers, the Kubernetes API (443, 6443),
-  # the KMIP endpoint's port when unseal.mode is kmip (towards `kmipTo`, any destination when empty) and `extra`.
+  # Off: the server pods are not egress restricted. On: egress is DNS, the peers, the Kubernetes API (`apiServer`, you
+  # choose, nothing is opened by default), the KMIP endpoint's port when unseal.mode is kmip (towards `kmipTo`; EMPTY
+  # MEANS ANY DESTINATION on that port) and `extra` (an entry with no cidr and no namespace opens its ports to every
+  # destination, so port 443 is refused there).
   egress:
     enabled: false
+    # Required when egress is on.
+    #   mode address: cidrs = the API server address(es); ports default to 443.
+    #   mode port:    for clusters where the API server address is on every node, so an ipBlock never selects it
+    #                 (measured on Cilium); ports = the port(s) it listens on, 443 refused, cidrs must be empty.
+    apiServer:
+      mode: ""                # address | port
+      cidrs: []               # mode address: - 10.96.0.1/32
+      ports: []               # mode port: - 6443
     kmipTo: []                # - {cidr: 10.20.0.0/24}  or  - {namespace: kmip}
     extra: []                 # - {cidr: 10.0.0.5/32, ports: [443]}  /  - {namespace: registry, ports: [443]}
 

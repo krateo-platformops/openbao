@@ -361,10 +361,18 @@ manage).
 this chart's own job pods in the release namespace (8200); the namespaces of declared consumers and of
 `networkPolicy.extraIngress[].namespace` (8200); and `extraIngress[].cidr` blocks (8200). Egress is not restricted unless
 `networkPolicy.egress.enabled` is `true`; then the server pods may reach DNS, their peers (8200, 8201), the Kubernetes API
-(443, 6443), the KMIP endpoint's port in mode `kmip` (taken from `unseal.kmip.endpoint`, towards `egress.kmipTo` cidrs or
-namespaces, any destination when that list is empty) and whatever `egress.extra` lists (`{cidr|namespace, ports}`: a transit
+(as you choose in `egress.apiServer`, below), the KMIP endpoint's port in mode `kmip` (taken from `unseal.kmip.endpoint`,
+towards `egress.kmipTo` cidrs or namespaces) and whatever `egress.extra` lists (`{cidr|namespace, ports}`: a transit
 seal address, a plugin registry, a network HSM). Turning egress on is a restriction you own: list every destination your
-seal and plugins need. It needs a CNI that enforces NetworkPolicy; on one that does not, the policy is silently inert.
+seal and plugins need.
+
+The Kubernetes API rule has no default; egress on without `egress.apiServer.mode` fails the render and names the key.
+`mode: address` takes `cidrs` (the API server addresses, required) on `ports` (443 when empty). `mode: port` takes `ports`
+(required, 443 refused, `cidrs` must be empty) and is for clusters where the API server address is on every node, so an
+`ipBlock` never selects it (measured on Cilium); a rule by port alone opens those ports to every destination, which is
+why 443 is refused there. Two other rules open ports to every destination and are worth knowing: an empty `kmipTo` allows
+the KMIP port to any destination (give it cidrs or namespaces to narrow it), and an `extra` entry with neither `cidr` nor
+`namespace` does the same for its ports, so port 443 is refused in such an entry (give it a destination). It needs a CNI that enforces NetworkPolicy; on one that does not, the policy is silently inert.
 
 ## Backup
 
