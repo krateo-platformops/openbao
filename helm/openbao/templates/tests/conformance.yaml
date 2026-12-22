@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- if .Values.conformanceProbe.enabled }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
@@ -48,5 +49,6 @@ spec:
         secretName: {{ include "openbao.tlsSecret" $ }}
         items: [{key: ca.crt, path: ca.crt}]
     - {name: tmp, emptyDir: {}}
+{{- end }}
 {{- end }}
 {{- end }}

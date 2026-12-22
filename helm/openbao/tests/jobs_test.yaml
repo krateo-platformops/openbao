@@ -68,7 +68,7 @@ tests:
     set: {backup.s3.credentialsSecretName: bucket-creds}
     documentIndex: 1
     asserts:
-      - equal: {path: 'spec.jobTemplate.spec.template.spec.containers[0].image', value: "ghcr.io/openbao/openbao-snapshot-agent:0.4.5"}
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.containers[0].image', value: "ghcr.io/openbao/openbao-snapshot-agent:0.4.5@sha256:ef2c80770e30bba3fcf4d7911cb829607efcea7e7c1a917210c9fa1ba55a8249"}
       - contains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: bucket-creds, key: AWS_ACCESS_KEY_ID}}}}
   - it: the KMS plugin artifacts are absent by default
     template: templates/kms-plugin.yaml
@@ -83,6 +83,7 @@ tests:
       - matchRegex: {path: 'data["encryption-config.yaml"]', pattern: 'endpoint: unix:///opt/openbao-kms/kms.socket'}
       - matchRegex: {path: 'data["kms-plugin-static-pod.yaml"]', pattern: '-auth-method=cert'}
       - notMatchRegex: {path: 'data["kms-plugin-static-pod.yaml"]', pattern: 'secretKeyRef|token'}
+      - matchRegex: {path: 'data["kms-plugin-static-pod.yaml"]', pattern: 'image: ghcr.io/falcosuessgott/vault-kubernetes-kms:v1.4.0@sha256:7d39d1ab5b72559f6963aa1b65ea62647144c68e1e79f5d276c8717391fb34d9'}
   - it: the CA is published to the release namespace and to every consumer namespace, deduplicated and sorted
     template: templates/ca-job.yaml
     values: [../ci/values-full.yaml]

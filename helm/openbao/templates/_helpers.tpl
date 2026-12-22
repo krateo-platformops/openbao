@@ -36,6 +36,93 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if $i.digest -}}{{ printf "%s/%s:%s@%s" $i.registry $i.repository $i.tag $i.digest }}{{- else -}}{{ printf "%s/%s:%s" $i.registry $i.repository $i.tag }}{{- end -}}
 {{- end -}}
 
+{{- define "openbao.opensslImage" -}}
+{{- $i := .Values.opensslImage -}}
+{{- if $i.digest -}}{{ printf "%s/%s:%s@%s" $i.registry $i.repository $i.tag $i.digest }}{{- else -}}{{ printf "%s/%s:%s" $i.registry $i.repository $i.tag }}{{- end -}}
+{{- end -}}
+
+{{/* "true" while unseal.kmip.csr is in its first phase (requested, no certificate yet): then ONLY the request Job and its
+RBAC render. Empty otherwise. Every other template starts with `if not (include "openbao.csrOnly" .)`. */}}
+{{- define "openbao.csrOnly" -}}
+{{- if and (eq .Values.unseal.mode "kmip") .Values.unseal.kmip.csr.enabled (not .Values.unseal.kmip.csr.certificate) -}}true{{- end -}}
+{{- end -}}
+
+{{/* "true" in the second phase: the certificate is given, the platform renders and a hook checks and installs it. */}}
+{{- define "openbao.csrInstall" -}}
+{{- if and (eq .Values.unseal.mode "kmip") .Values.unseal.kmip.csr.enabled .Values.unseal.kmip.csr.certificate -}}true{{- end -}}
+{{- end -}}
+
+{{/* The ConfigMap that carries the (public) certificate request. Named after the Secret: one source for the name. */}}
+{{- define "openbao.csrConfigMap" -}}
+{{- printf "%s-csr" .Values.unseal.kmip.clientSecretRef.name -}}
+{{- end -}}
+
+{{/* The ConfigMap that carries the (public) signed certificate in phase 2. */}}
+{{- define "openbao.csrCertConfigMap" -}}
+{{- printf "%s-cert" .Values.unseal.kmip.clientSecretRef.name -}}
+{{- end -}}
+
+{{/* Rules of unseal.kmip.csr. Called from csr-request.yaml, which renders in every phase. */}}
+{{- define "openbao.validateCsr" -}}
+{{- $c := .Values.unseal.kmip.csr -}}
+{{- if and $c.certificate (not $c.enabled) -}}{{ fail "unseal.kmip.csr.certificate is set but unseal.kmip.csr.enabled is false: the certificate is only checked and installed by the request flow" }}{{- end -}}
+{{- if $c.enabled -}}
+{{- if ne .Values.unseal.mode "kmip" -}}{{ fail "unseal.kmip.csr.enabled needs unseal.mode=kmip" }}{{- end -}}
+{{- $u := .Values.unseal.kmip -}}
+{{- if not $u.clientSecretRef.name -}}{{ fail "unseal.kmip.csr.enabled needs unseal.kmip.clientSecretRef.name: it names the Secret the request Job creates (the private key) and the request ConfigMap <name>-csr" }}{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $u.clientSecretRef.name) -}}{{ fail "unseal.kmip.clientSecretRef.name must be a valid Secret name (lower case letters, digits, - and .)" }}{{- end -}}
+{{- if gt (len (printf "%s-%s-kmip-csr" (include "openbao.fullname" .) .Release.Namespace)) 63 -}}{{ fail (printf "the request admission policy name %s-%s-kmip-csr is longer than 63 characters: use a shorter release name, fullnameOverride or namespace" (include "openbao.fullname" .) .Release.Namespace) }}{{- end -}}
+{{- if gt (len $u.clientSecretRef.name) 240 -}}{{ fail "unseal.kmip.clientSecretRef.name is too long: the request ConfigMap adds -csr" }}{{- end -}}
+{{- if not (and $u.clientSecretRef.certKey $u.clientSecretRef.keyKey) -}}{{ fail "unseal.kmip.csr.enabled: unseal.kmip.clientSecretRef.certKey and keyKey must name the Secret keys of the certificate and the private key" }}{{- end -}}
+{{- if eq $u.clientSecretRef.certKey $u.clientSecretRef.keyKey -}}{{ fail "unseal.kmip.clientSecretRef.certKey and keyKey must differ" }}{{- end -}}
+{{- if $c.certificate -}}
+{{- if regexMatch "PRIVATE KEY" $c.certificate -}}{{ fail "unseal.kmip.csr.certificate holds a private key block. Give the signed CERTIFICATE only: the private key stays in the cluster and is never a value" }}{{- end -}}
+{{- if not (regexMatch "-----BEGIN CERTIFICATE-----" $c.certificate) -}}{{ fail "unseal.kmip.csr.certificate is not a PEM certificate (no BEGIN CERTIFICATE line)" }}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The admission policy that lets the listed ServiceAccounts create or change exactly one Secret and one ConfigMap in the
+release namespace (RBAC cannot limit `create` to a name). args: root, policy name, ServiceAccount names, Secret, ConfigMap. */}}
+{{- define "openbao.csrPolicy" -}}
+{{- $root := index . 0 -}}{{- $name := index . 1 -}}{{- $sas := index . 2 -}}{{- $secret := index . 3 -}}{{- $cm := index . 4 -}}
+{{- $ns := $root.Release.Namespace -}}
+{{- $users := list -}}
+{{- range $sas -}}{{- $users = append $users (printf "'system:serviceaccount:%s:%s'" $ns .) -}}{{- end -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "openbao.labels" $root | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {"kubernetes.io/metadata.name": {{ $ns | quote }}}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets", "configmaps"]
+  matchConditions:
+    - name: this-service-account
+      expression: {{ printf "request.userInfo.username in [%s]" (join ", " $users) | quote }}
+  validations:
+    - expression: {{ printf "request.resource.resource != 'secrets' || object.metadata.name == '%s'" $secret | quote }}
+      message: {{ printf "this ServiceAccount may only write the Secret %s" $secret | quote }}
+    - expression: {{ printf "request.resource.resource != 'configmaps' || object.metadata.name == '%s'" $cm | quote }}
+      message: {{ printf "this ServiceAccount may only write the ConfigMap %s" $cm | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels: {{- include "openbao.labels" $root | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: ["Deny"]
+{{- end -}}
+
 {{- define "openbao.imagePullSecrets" -}}
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets:

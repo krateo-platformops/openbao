@@ -1,0 +1,44 @@
+suite: unseal.kmip.csr, render-time refusals
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/csr-request.yaml]
+values: [../ci/values-kmip-csr.yaml]
+tests:
+  - it: refuses csr without mode kmip
+    set: {unseal.mode: shamir}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.kmip.csr.enabled needs unseal.mode=kmip'}}]
+  - it: refuses csr without the Secret name that holds the key
+    set: {unseal.kmip.clientSecretRef.name: ""}
+    asserts: [{failedTemplate: {errorPattern: 'unseal.kmip.csr.enabled needs unseal.kmip.clientSecretRef.name'}}]
+  - it: refuses a Secret name that is not a name
+    set: {unseal.kmip.clientSecretRef.name: "Not A Name"}
+    asserts: [{failedTemplate: {errorPattern: 'must be a valid Secret name'}}]
+  - it: refuses an empty certificate or key name inside the client Secret
+    set: {unseal.kmip.clientSecretRef.keyKey: ""}
+    asserts: [{failedTemplate: {errorPattern: 'csr.enabled: unseal.kmip.clientSecretRef.certKey and keyKey must name'}}]
+  - it: refuses the certificate and key being the same Secret key
+    set: {unseal.kmip.clientSecretRef.certKey: tls.key, unseal.kmip.clientSecretRef.keyKey: tls.key}
+    asserts: [{failedTemplate: {errorPattern: 'certKey and keyKey must differ'}}]
+  - it: refuses a certificate while the request flow is off
+    set: {unseal.kmip.csr.enabled: false, unseal.kmip.csr.certificate: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}
+    asserts: [{failedTemplate: {errorPattern: 'csr.certificate is set but unseal.kmip.csr.enabled is false'}}]
+  - it: refuses a private key given as the certificate
+    set: {unseal.kmip.csr.certificate: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"}
+    asserts: [{failedTemplate: {errorPattern: 'holds a private key block'}}]
+  - it: refuses a certificate value with a private key after the certificate
+    set: {unseal.kmip.csr.certificate: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n"}
+    asserts: [{failedTemplate: {errorPattern: 'holds a private key block'}}]
+  - it: refuses a value that is not a certificate
+    set: {unseal.kmip.csr.certificate: "hello"}
+    asserts: [{failedTemplate: {errorPattern: 'not a PEM certificate'}}]
+  - it: refuses an unknown key type
+    set: {unseal.kmip.csr.keyType: dsa}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a subject that could inject more subject fields
+    set: {unseal.kmip.csr.subject.commonName: "x/O=evil"}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an unknown csr key (the block is closed)
+    set: {unseal.kmip.csr.privateKey: "x"}
+    asserts: [{failedTemplate: {}}]
+  - it: refuses an admission policy name over 63 characters
+    release: {name: openbao, namespace: a-namespace-name-that-is-far-too-long-for-the-limit}
+    asserts: [{failedTemplate: {errorPattern: 'longer than 63 characters'}}]

@@ -11,6 +11,9 @@
 #               certificates: init, auto-unseal, sign/verify, seal by pod restart, then a negative control
 #               (KMIP server down: the pods must not unseal; server back: they do), expiry visibility of the
 #               client certificate (status ConfigMap, warning path) and a rotation of that certificate.
+#   L  kmip with unseal.kmip.csr: phase 1 installs only a request Job (no server) that creates the client key inside the
+#               cluster and publishes the request; the test CA signs it the way a KMIP service would; a certificate for
+#               another key is refused; phase 2 installs the platform and OpenBao unseals through KMIP with it.
 #   C  no Secret in any release namespace holds key material (detector proven on a planted Secret first).
 #   D  the init-output ConfigMaps hold only PGP ciphertext, decryptable only with the test private keys.
 #   E  the CA ConfigMap reaches the consumer namespace.
@@ -21,7 +24,7 @@ CHART=$("$here/hack/stamp.sh")
 WORK=$(mktemp -d)
 export GNUPGHOME="$WORK/gnupg"; mkdir -m 700 "$GNUPGHOME"
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.22.0}
-NS_A=bao-shamir; NS_B=bao-transit; NS_K=bao-kmip; NS_C=e2e-consumers
+NS_A=bao-shamir; NS_B=bao-transit; NS_K=bao-kmip; NS_L=bao-csr; NS_C=e2e-consumers
 # Test-only KMIP server (never part of the chart): the interpreter image pinned by digest, PyKMIP pinned by version.
 KMIP_SERVER_IMAGE=${KMIP_SERVER_IMAGE:-mirror.gcr.io/library/python:3.11.15-slim-bookworm@sha256:d29f48a31a8b408ed19272ca1e7b10ebae13b240a27e862d3d4217c528e2e0c3}
 PYKMIP_VERSION=${PYKMIP_VERSION:-0.11.0}
@@ -36,7 +39,13 @@ diag() {
   kubectl get pods,jobs,cronjobs,pvc,cm,certificate -A -o wide 2>&1 | grep -E 'bao-|cert-manager|e2e-' | head -80
   echo "-- $NS_K status job"; kubectl logs -n "$NS_K" job/e2e-status --all-containers --tail=40 2>&1
   echo "-- $NS_K pykmip"; kubectl logs -n "$NS_K" deploy/pykmip 2>&1 | grep -v -E "Downloading|Collecting|━" | tail -60
-  for ns in $NS_A $NS_B $NS_K; do
+  # the request pods hold no key in their logs by design
+  for c in kmip-csr kmip-cert; do
+    for pod in $(kubectl get pod -n "$NS_L" -l "app.kubernetes.io/component=$c" -o name 2>/dev/null); do
+      echo "-- $NS_L $pod"; kubectl logs -n "$NS_L" "$pod" --all-containers --tail=40 2>&1
+    done
+  done
+  for ns in $NS_A $NS_B $NS_K $NS_L; do
     for j in init ca reconcile; do echo "-- $ns job/openbao-$j"; kubectl logs -n "$ns" "job/openbao-$j" --all-containers --tail=60 2>&1; done
     for i in 0 1 2; do
       echo "-- $ns openbao-$i status"
@@ -600,6 +609,161 @@ for i in 0 1 2 3 4; do
   SHARES_K+=("$(decrypt_b64 "$ct" | base64 | tr -d '\n')")
 done
 for s in "${SHARES_K[@]}"; do grep -qF "$s" "$WORK/init-k.json" && fail "K: a plaintext share appears in the init output"; done
+
+# ---------------------------------------------------------------- L: kmip, client key created in the cluster (unseal.kmip.csr)
+log "L: unseal.kmip.csr: the client key is created inside the cluster, the test CA signs the request the way a KMIP service would"
+kubectl create namespace "$NS_L"
+kubectl create configmap kmip-ca -n "$NS_L" --from-file=ca.crt="$WORK/kmip-ca.crt"
+cat > "$WORK/values-l-base.yaml" <<EOF
+tls: {certManager: {issuerRef: {name: e2e-ca, kind: ClusterIssuer}}}
+storage: {size: 1Gi}
+resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+init:
+  shares: 5
+  threshold: 3
+  pgpPublicKeys:
+$PGP_YAML
+unseal:
+  mode: kmip
+  kmip:
+    clientSecretRef: {name: kmip-client}
+    csr:
+      enabled: true
+      keyType: ecdsa-p256
+      # PyKMIP's default policy lets only the identity that created the key (the CN of its client certificate) use it
+      subject: {commonName: openbao-unseal}
+EOF
+cat > "$WORK/values-l-platform.yaml" <<EOF
+unseal:
+  kmip:
+    endpoint: pykmip.$NS_K.svc:5696
+    kmsKeyId: "$KMIP_KEY_ID"
+    caConfigMapRef: {name: kmip-ca, key: ca.crt}
+    serverName: pykmip.$NS_K.svc
+    tls12Ciphers: TLS_RSA_WITH_AES_128_CBC_SHA256
+EOF
+
+log "L: phase 1: only the request Job and its RBAC are installed, no OpenBao server"
+helm install openbao "$CHART" -n "$NS_L" -f "$WORK/values-l-base.yaml" --wait --timeout 5m
+kubectl wait --for=condition=complete job/openbao-kmip-csr -n "$NS_L" --timeout=300s || fail "L: the request Job did not complete"
+[ -z "$(kubectl get statefulset,deployment,cronjob -n "$NS_L" -o name)" ] || fail "L: phase 1 installed more than the request: $(kubectl get statefulset,deployment,cronjob -n "$NS_L" -o name | tr '\n' ' ')"
+[ "$(kubectl get job -n "$NS_L" -o name | tr '\n' ' ')" = "job.batch/openbao-kmip-csr " ] || fail "L: phase 1 ran jobs other than the request Job"
+log "L: the Secret holds the private key only; the request is a public ConfigMap"
+[ "$(kubectl get secret kmip-client -n "$NS_L" -o json | jq -c '.data | keys')" = '["tls.key"]' ] || fail "L: the Secret does not hold exactly tls.key"
+kubectl get cm kmip-client-csr -n "$NS_L" -o jsonpath='{.data.request\.csr}' > "$WORK/l-request.csr"
+openssl req -in "$WORK/l-request.csr" -noout -verify 2>&1 | grep -q 'verify OK' || fail "L: the published request does not verify"
+openssl req -in "$WORK/l-request.csr" -noout -subject | grep -q 'openbao-unseal' || fail "L: the request lacks the configured subject"
+if kubectl get cm -n "$NS_L" -o yaml | grep -q 'PRIVATE KEY'; then fail "L: a private key is in a ConfigMap"; fi
+if kubectl logs -n "$NS_L" job/openbao-kmip-csr --all-containers 2>&1 | grep -q 'PRIVATE KEY'; then fail "L: the Job log shows key material"; fi
+kubectl logs -n "$NS_L" job/openbao-kmip-csr --all-containers 2>&1 | sed 's/^/[request job] /'
+
+log "L: the request ServiceAccount can create but never read Secrets"
+sa="system:serviceaccount:$NS_L:openbao-kmip-csr"
+[ "$(kubectl auth can-i create secrets -n "$NS_L" --as="$sa")" = yes ] || fail "L: the request ServiceAccount cannot create Secrets"
+for verb in get list watch update patch delete; do
+  [ "$(kubectl auth can-i "$verb" secrets -n "$NS_L" --as="$sa" || true)" = no ] || fail "L: the request ServiceAccount may $verb Secrets"
+done
+log "L: the admission policy lets it write only the one Secret and the one ConfigMap (it may create any name by RBAC)"
+# (kubectl exits non-zero on the refusal, so read its output first: pipefail would fail the pipeline)
+deny_secret() { local o; o=$(kubectl create secret generic other-name -n "$NS_L" --as="$sa" --dry-run=server 2>&1 || true); case $o in *'may only write the Secret kmip-client'*) return 0;; esac; return 1; }
+retry 120 deny_secret || fail "L: the admission policy did not refuse a Secret with another name"
+cm_out=$(kubectl create configmap other-name -n "$NS_L" --as="$sa" --dry-run=server 2>&1 || true)
+case $cm_out in *'may only write the ConfigMap kmip-client-csr'*) ;; *) fail "L: the admission policy did not refuse a ConfigMap with another name";; esac
+log "L: refused, as designed"
+
+log "L: a rerun of the request Job must never replace the key"
+uid_before=$(kubectl get secret kmip-client -n "$NS_L" -o jsonpath='{.metadata.uid}/{.metadata.resourceVersion}')
+kubectl get job openbao-kmip-csr -n "$NS_L" -o json \
+  | jq '.metadata = {name: "openbao-kmip-csr-rerun", namespace: .metadata.namespace} | del(.status, .spec.selector, .spec.template.metadata.labels["batch.kubernetes.io/controller-uid"], .spec.template.metadata.labels["controller-uid"], .spec.template.metadata.labels["batch.kubernetes.io/job-name"], .spec.template.metadata.labels["job-name"])' \
+  | kubectl create -f -
+rerun_done() { [ -n "$(kubectl get job openbao-kmip-csr-rerun -n "$NS_L" -o jsonpath='{.status.succeeded}{.status.failed}')" ]; }
+retry 300 rerun_done || fail "L: the rerun neither completed nor failed"
+[ "$(kubectl get job openbao-kmip-csr-rerun -n "$NS_L" -o jsonpath='{.status.succeeded}')" = 1 ] || { kubectl logs -n "$NS_L" job/openbao-kmip-csr-rerun --all-containers 2>&1 | tail -20; fail "L: the rerun failed"; }
+kubectl logs -n "$NS_L" job/openbao-kmip-csr-rerun -c publish | grep -q 'nothing was changed' || fail "L: the rerun did not say that it changed nothing"
+[ "$(kubectl get secret kmip-client -n "$NS_L" -o jsonpath='{.metadata.uid}/{.metadata.resourceVersion}')" = "$uid_before" ] || fail "L: the rerun changed the Secret"
+kubectl delete job openbao-kmip-csr-rerun -n "$NS_L"
+log "L: the Secret is untouched (uid and resourceVersion $uid_before)"
+
+# sign REQUEST-FILE NAME OUT-FILE: a CertificateRequest to the test CA, the way a KMIP service signs a request
+sign_with_test_ca() {
+  local csr=$1 name=$2 out=$3
+  kubectl apply -n "$NS_L" -f - <<EOF
+apiVersion: cert-manager.io/v1
+kind: CertificateRequest
+metadata: {name: $name}
+spec:
+  request: $(base64 < "$csr" | tr -d '\n')
+  duration: 2160h
+  usages: [digital signature, client auth]
+  issuerRef: {name: e2e-ca, kind: ClusterIssuer}
+EOF
+  kubectl wait --for=condition=Ready "certificaterequest/$name" -n "$NS_L" --timeout=120s
+  kubectl get "certificaterequest/$name" -n "$NS_L" -o jsonpath='{.status.certificate}' | base64 -d > "$out"
+}
+sign_with_test_ca "$WORK/l-request.csr" l-client "$WORK/l-cert.pem"
+openssl x509 -in "$WORK/l-cert.pem" -noout -subject | grep -q 'openbao-unseal' || fail "L: the signed certificate lost the subject"
+
+log "L: a certificate for ANOTHER key is refused, before anything is installed"
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$WORK/l-other.key" 2>/dev/null
+openssl req -new -key "$WORK/l-other.key" -subj "/CN=openbao-unseal" -out "$WORK/l-other.csr"
+sign_with_test_ca "$WORK/l-other.csr" l-other "$WORK/l-other.pem"
+rc=0
+helm upgrade openbao "$CHART" -n "$NS_L" -f "$WORK/values-l-base.yaml" -f "$WORK/values-l-platform.yaml" \
+  --set-file unseal.kmip.csr.certificate="$WORK/l-other.pem" --wait --timeout 5m > "$WORK/l-wrong.out" 2>&1 || rc=$?
+[ "$rc" -ne 0 ] || fail "L: a certificate for another key was accepted"
+kubectl logs -n "$NS_L" job/openbao-kmip-cert -c verify 2>&1 | tee "$WORK/l-wrong.log"
+grep -q 'not issued for the key of the request in ConfigMap kmip-client-csr' "$WORK/l-wrong.log" || fail "L: the refusal does not say why"
+[ -z "$(kubectl get statefulset -n "$NS_L" -o name)" ] || fail "L: the servers were installed although the certificate was refused"
+[ "$(kubectl get secret kmip-client -n "$NS_L" -o json | jq -c '.data | keys')" = '["tls.key"]' ] || fail "L: the Secret changed although the certificate was refused"
+kubectl get cm kmip-client-cert -n "$NS_L" >/dev/null 2>&1 && fail "L: a certificate ConfigMap exists although the certificate was refused"
+log "L: refused with the reason; no server installed, the Secret is unchanged"
+
+log "L: phase 2 with the right certificate: the platform installs and OpenBao unseals through KMIP with it"
+helm upgrade openbao "$CHART" -n "$NS_L" -f "$WORK/values-l-base.yaml" -f "$WORK/values-l-platform.yaml" \
+  --set-file unseal.kmip.csr.certificate="$WORK/l-cert.pem" --wait --timeout 15m
+[ "$(kubectl get secret kmip-client -n "$NS_L" -o json | jq -c '.data | keys')" = '["tls.key"]' ] || fail "L: the Secret changed in phase 2: the certificate must not enter it"
+[ "$(kubectl get cm kmip-client-cert -n "$NS_L" -o jsonpath='{.data.tls\.crt}')" = "$(cat "$WORK/l-cert.pem")" ] || fail "L: the certificate ConfigMap does not hold the certificate"
+retry 300 all_unsealed "$NS_L" || fail "L: pods did not auto-unseal through KMIP with the requested certificate"
+retry 120 has_active "$NS_L" || fail "L: no pod became active"
+log "L: all 3 pods unsealed through KMIP with a certificate for a key nobody saw"
+kubectl get job openbao-kmip-csr -n "$NS_L" >/dev/null 2>&1 && fail "L: the request Job is still there after phase 2"
+kubectl get job openbao-kmip-cert -n "$NS_L" >/dev/null 2>&1 && fail "L: the install hook Job is still there"
+if kubectl get sa -n "$NS_L" -o name | grep -q 'kmip-c'; then fail "L: a request ServiceAccount is still there"; fi
+if kubectl get role,rolebinding -n "$NS_L" -o name | grep -q 'kmip-c'; then fail "L: request RBAC is still there"; fi
+[ -z "$(kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding -o name | grep "openbao-$NS_L-kmip" || true)" ] || fail "L: a request admission policy is still there"
+log "L: the request Job, its ServiceAccounts, RBAC and admission policies are gone"
+if kubectl get cm -n "$NS_L" -o yaml | grep -q 'PRIVATE KEY'; then fail "L: a private key is in a ConfigMap after phase 2"; fi
+
+log "L: no ServiceAccount of the release may read or change the Secret kmip-client (SubjectAccessReviews, every ServiceAccount of the namespace)"
+n_sa=0
+for sa_name in $(kubectl get sa -n "$NS_L" -o jsonpath='{.items[*].metadata.name}'); do
+  n_sa=$((n_sa + 1))
+  for verb in get list watch patch update delete; do
+    [ "$(kubectl auth can-i "$verb" secret/kmip-client -n "$NS_L" --as="system:serviceaccount:$NS_L:$sa_name" || true)" = no ] \
+      || fail "L: ServiceAccount $sa_name may $verb the Secret kmip-client"
+  done
+done
+[ "$n_sa" -ge 3 ] || fail "L: only $n_sa ServiceAccounts were checked"
+log "L: $n_sa ServiceAccounts checked, none may get, list, watch, patch, update or delete the Secret"
+
+log "L: a second valid certificate for the same key replaces the first: the pods restart and OpenBao unseals again"
+old_serial_l=$(openssl x509 -in "$WORK/l-cert.pem" -noout -serial)
+kubectl delete certificaterequest l-client -n "$NS_L"
+sign_with_test_ca "$WORK/l-request.csr" l-client2 "$WORK/l-cert2.pem"
+new_serial_l=$(openssl x509 -in "$WORK/l-cert2.pem" -noout -serial)
+[ "$old_serial_l" != "$new_serial_l" ] || fail "L: the second certificate has the same serial"
+pods_before=$(kubectl get pod -n "$NS_L" -l app.kubernetes.io/component=server -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort | tr '\n' ' ')
+helm upgrade openbao "$CHART" -n "$NS_L" -f "$WORK/values-l-base.yaml" -f "$WORK/values-l-platform.yaml" \
+  --set-file unseal.kmip.csr.certificate="$WORK/l-cert2.pem" --wait --timeout 15m
+pods_after=$(kubectl get pod -n "$NS_L" -l app.kubernetes.io/component=server -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort | tr '\n' ' ')
+[ "$pods_before" != "$pods_after" ] || fail "L: the pods were not restarted for the new certificate"
+retry 300 all_unsealed "$NS_L" || fail "L: pods did not unseal with the second certificate"
+retry 120 has_active "$NS_L" || fail "L: no pod became active with the second certificate"
+for i in 0 1 2; do
+  [ "$(kubectl exec -n "$NS_L" "openbao-$i" -c openbao -- cat /openbao/unseal/kmip/client/tls.crt | openssl x509 -noout -serial)" = "$new_serial_l" ] \
+    || fail "L: openbao-$i does not run with the second certificate"
+done
+log "L: all pods run with the second certificate ($new_serial_l) and are unsealed"
 
 # ---------------------------------------------------------------- E: CA ConfigMap
 log "E: CA ConfigMap in the consumer namespace"

@@ -13,7 +13,7 @@ fail=0
 suite() { helm unittest -f "tests/$1" "$2" </dev/null >/dev/null 2>&1; }
 
 echo "== control: the unmutated chart passes every covering suite"
-for s in kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml; do
+for s in kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml; do
   suite "$s" "$base" || { echo "FAIL control: $s"; exit 1; }
 done
 echo "ok"
@@ -39,8 +39,8 @@ PY
 H=templates/_helpers.tpl
 mutate "kmip: endpoint required"            kmip_refusals_test.yaml $H '{{- if not $u.endpoint -}}' '{{- if false -}}'
 mutate "kmip: kmsKeyId required"            kmip_refusals_test.yaml $H '{{- if not $u.kmsKeyId -}}' '{{- if false -}}'
-mutate "kmip: client Secret required"       kmip_refusals_test.yaml $H '{{- if not $u.clientSecretRef.name -}}' '{{- if false -}}'
-mutate "kmip: cert and key names"           kmip_refusals_test.yaml $H '{{- if not (and $u.clientSecretRef.certKey $u.clientSecretRef.keyKey) -}}' '{{- if false -}}'
+mutate "kmip: client Secret required"       kmip_refusals_test.yaml $H '{{- if not $u.clientSecretRef.name -}}{{ fail "unseal.kmip.clientSecretRef.name is required' '{{- if false -}}{{ fail "unseal.kmip.clientSecretRef.name is required'
+mutate "kmip: cert and key names"           kmip_refusals_test.yaml $H '{{- if not (and $u.clientSecretRef.certKey $u.clientSecretRef.keyKey) -}}{{ fail "unseal.kmip.clientSecretRef.certKey' '{{- if false -}}{{ fail "unseal.kmip.clientSecretRef.certKey'
 mutate "kmip: one CA source"                kmip_refusals_test.yaml $H '{{- if and $u.caSecretRef.name $u.caConfigMapRef.name -}}' '{{- if false -}}'
 mutate "kmip: CA Secret needs a key"        kmip_refusals_test.yaml $H '{{- if and $u.caSecretRef.name (not $u.caSecretRef.key) -}}' '{{- if false -}}'
 mutate "kmip: schema is closed"             kmip_refusals_test.yaml values.schema.json '"additionalProperties": false,
@@ -63,6 +63,72 @@ mutate "egress: KMIP port from the endpoint" networkpolicy_test.yaml templates/n
 mutate "kmip: stanza carries the key id"    kmip_test.yaml templates/_unseal.tpl '  kms_key_id  = {{ $u.kmsKeyId | quote }}' '  kms_key_id  = "0"'
 mutate "kmip: client key is a mounted file" kmip_test.yaml templates/_unseal.tpl '  client_key  = "/openbao/unseal/kmip/client/{{ $u.clientSecretRef.keyKey }}"' '  client_key  = "/openbao/unseal/kmip/client/none"'
 
+# unseal.kmip.csr: the two phases, the RBAC, the admission policy, the pinned image, the memory volume
+CR=kmip_csr_refusals_test.yaml; CT=kmip_csr_test.yaml
+mutate "csr: needs mode kmip"                $CR $H '{{- if ne .Values.unseal.mode "kmip" -}}' '{{- if false -}}'
+mutate "csr: Secret name required"           $CR $H '{{- if not $u.clientSecretRef.name -}}{{ fail "unseal.kmip.csr.enabled' '{{- if false -}}{{ fail "unseal.kmip.csr.enabled'
+mutate "csr: Secret name must be a name"     $CR $H '{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $u.clientSecretRef.name) -}}' '{{- if false -}}'
+mutate "csr: certKey and keyKey are named" $CR $H '{{- if not (and $u.clientSecretRef.certKey $u.clientSecretRef.keyKey) -}}{{ fail "unseal.kmip.csr.enabled: ' '{{- if false -}}{{ fail "unseal.kmip.csr.enabled: '
+mutate "csr: certKey and keyKey differ"      $CR $H '{{- if eq $u.clientSecretRef.certKey $u.clientSecretRef.keyKey -}}' '{{- if false -}}'
+mutate "csr: certificate needs the flow on"  $CR $H '{{- if and $c.certificate (not $c.enabled) -}}' '{{- if false -}}'
+mutate "csr: a private key is refused"       $CR $H '{{- if regexMatch "PRIVATE KEY" $c.certificate -}}' '{{- if regexMatch "NOMATCH" $c.certificate -}}'
+mutate "csr: the value must be a certificate" $CR $H '{{- if not (regexMatch "-----BEGIN CERTIFICATE-----" $c.certificate) -}}' '{{- if false -}}'
+mutate "csr: schema is closed"               $CR values.schema.json '"additionalProperties": false,
+              "description": "Two phase request' '"additionalProperties": true,
+              "description": "Two phase request'
+mutate "csr: subject cannot inject fields"   $CR values.schema.json '"commonName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._ -]{0,64}$"' '"commonName": {
+                      "type": "string",
+                      "pattern": ".*"'
+mutate "csr: phase 1 renders only the request" $CT $H '{{- if and (eq .Values.unseal.mode "kmip") .Values.unseal.kmip.csr.enabled (not .Values.unseal.kmip.csr.certificate) -}}true' '{{- if false -}}true'
+mutate "csr: phase 2 installs the hook"      $CT $H '{{- if and (eq .Values.unseal.mode "kmip") .Values.unseal.kmip.csr.enabled .Values.unseal.kmip.csr.certificate -}}true' '{{- if false -}}true'
+mutate "csr: Secret name is the one source"  $CT $H '{{- printf "%s-csr" .Values.unseal.kmip.clientSecretRef.name -}}' '{{- printf "%s-csr" "fixed" -}}'
+mutate "csr: Job may not read Secrets"       $CT templates/csr-request.yaml '    resources: [secrets]
+    verbs: [create]' '    resources: [secrets]
+    verbs: [create, get]'
+mutate "csr: ConfigMap rights name one object" $CT templates/csr-request.yaml '    resourceNames: [{{ $cm | quote }}]
+' ''
+mutate "csr: key lives in memory only"       $CT templates/csr-request.yaml 'emptyDir: {medium: Memory, sizeLimit: 1Mi}' 'emptyDir: {sizeLimit: 1Mi}'
+mutate "csr: policy allows one Secret name"  $CT $H "\"request.resource.resource != 'secrets' || object.metadata.name == '%s'\"" "\"request.resource.resource != 'secrets' || true || '%s' == ''\""
+mutate "csr: policy allows one ConfigMap name" $CT $H "\"request.resource.resource != 'configmaps' || object.metadata.name == '%s'\"" "\"request.resource.resource != 'configmaps' || true || '%s' == ''\""
+mutate "csr: policy matches the ServiceAccount" $CT $H '"request.userInfo.username in [%s]"' '"true || request.userInfo.username in [%s]"'
+mutate "csr: policy denies"                  $CT $H 'validationActions: ["Deny"]' 'validationActions: ["Audit"]'
+mutate "csr: image is pinned by digest"      $CT values.yaml '  digest: "sha256:72ac6c059a033219aa3360ed623af5f77e875f03e8ed652c6a122b40c940e272"' '  digest: ""'
+mutate "csr: the check runs before install"  $CT templates/csr-install.yaml 'helm.sh/hook: pre-install,pre-upgrade' 'helm.sh/hook: post-install,post-upgrade'
+mutate "csr: the check job has no API token" $CT templates/csr-install.yaml 'automountServiceAccountToken: false' 'automountServiceAccountToken: true'
+mutate "csr: the certificate is in its ConfigMap" $CT templates/csr-install.yaml '{{- $u.csr.certificate | trim | nindent 4 }}' '{{- "x" | nindent 4 }}'
+mutate "csr: pods mount the certificate from the ConfigMap" $CT templates/_unseal.tpl '- configMap: {name: {{ include "openbao.csrCertConfigMap" . | quote }}' '- configMap: {name: "wrong"'
+mutate "csr: the key stays in the Secret"    $CT templates/_unseal.tpl '- secret: {name: {{ $u.clientSecretRef.name | quote }}, items: [{key: {{ $u.clientSecretRef.keyKey | quote }}' '- secret: {name: {{ $u.clientSecretRef.name | quote }}, items: [{key: "wrong"'
+mutate "csr: a new certificate restarts the pods" $CT templates/statefulset.yaml 'checksum/kmip-client-cert: {{ .Values.unseal.kmip.csr.certificate | trim | sha256sum }}' 'checksum/kmip-client-cert: constant'
+mutate "csr: the status job reads the ConfigMap" $CT templates/status-cronjob.yaml '{{- if include "openbao.csrInstall" . }}
+              configMap:' '{{- if false }}
+              configMap:'
+mutate "csr: policy name length is checked" $CR $H '.Release.Namespace)) 63 -}}' '.Release.Namespace)) 6300 -}}'
+
+# the scripts: hack/test-csr.sh must fail when a rule of a script is disabled
+csr_scripts="$here/helm/openbao/files/csr"
+sh "$here/hack/test-csr.sh" >/dev/null 2>&1 || { echo "FAIL control: test-csr.sh"; exit 1; }
+# csr_mutate NAME FILE OLD NEW
+csr_mutate() {
+  d="$work/csr-$1"; mkdir -p "$d"; cp "$csr_scripts"/*.sh "$d/"
+  OLD=$3 NEW=$4 python3 - "$d/$2" <<'PYEND' || { echo "FAIL $1: mutation did not apply exactly once"; fail=1; return 0; }
+import os, sys
+s = open(sys.argv[1]).read()
+old, new = os.environ["OLD"], os.environ["NEW"]
+if s.count(old) != 1:
+    sys.exit(1)
+open(sys.argv[1], "w").write(s.replace(old, new))
+PYEND
+  if CSR_SCRIPTS="$d" sh "$here/hack/test-csr.sh" >/dev/null 2>&1; then echo "FAIL $1: test-csr.sh still passes"; fail=1; else echo "killed: $1"; fi
+}
+csr_mutate "csr script: key must match the request" verify.sh '[ "$want" != "$have" ]' '[ "$want" = "" ]'
+csr_mutate "csr script: expired is refused"        verify.sh 'if ! openssl x509 -in "$W/leaf.pem" -noout -checkend 0 >/dev/null; then' 'if false; then'
+csr_mutate "csr script: private key is refused"    verify.sh '*"PRIVATE KEY"*)' '*"NOPE"*)'
+csr_mutate "csr script: an existing Secret is kept" publish.sh 'if grep -q "(AlreadyExists)" "$err"; then' 'if false; then'
+csr_mutate "csr script: the key file is removed"   publish.sh '  rm -f "$W/key.pem"
+  kubectl create configmap' '  kubectl create configmap'
+
 # the expiry check itself: disabling the threshold, or reading the wrong value, must fail hack/test-certcheck.sh
 control_lib="$here/helm/openbao/files/kmip-cert.sh"
 sh "$here/hack/test-certcheck.sh" >/dev/null 2>&1 || { echo "FAIL control: test-certcheck.sh"; exit 1; }
@@ -81,7 +147,9 @@ PY
 cert_mutate "cert: warning threshold" '[ "$CERT_DAYS_LEFT" -lt "$1" ]' '[ "$CERT_DAYS_LEFT" -lt 0 ]'
 cert_mutate "cert: the date is named" 'expires at $CERT_NOT_AFTER (' 'expires at soon ('
 cert_mutate "cert: unreadable is a failure" 'could not be read (expiry unknown)' 'could not be read (expiry unknown)"; return 0; echo "'
-mutate "cert: status job mounts the certificate only" kmip_test.yaml templates/status-cronjob.yaml 'items: [{key: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}, path:' 'items: [{key: {{ .Values.unseal.kmip.clientSecretRef.keyKey | quote }}, path:'
+mutate "cert: status job mounts the certificate only" kmip_test.yaml templates/status-cronjob.yaml 'secretName: {{ .Values.unseal.kmip.clientSecretRef.name | quote }}
+                items: [{key: {{ .Values.unseal.kmip.clientSecretRef.certKey | quote }}, path:' 'secretName: {{ .Values.unseal.kmip.clientSecretRef.name | quote }}
+                items: [{key: {{ .Values.unseal.kmip.clientSecretRef.keyKey | quote }}, path:'
 
 rm -rf "$work"
 [ "$fail" -eq 0 ] && echo "every rule is killed by its mutation" || { echo "SOME RULE IS NOT PROVEN"; exit 1; }

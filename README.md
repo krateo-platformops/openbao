@@ -55,6 +55,69 @@ gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 
 `values.schema.json` is closed (`additionalProperties: false`): an unknown or misspelt key is refused.
 
+## For a platform installer: the fields to declare for `unseal.mode: kmip`
+
+| Path | Type | Required | Note |
+| --- | --- | --- | --- |
+| `tls.certManager.issuerRef.name` | string | yes | cert-manager issuer for the API certificate |
+| `init.pgpPublicKeys` | list of base64 strings | yes | exactly `init.shares` (default 5) keys |
+| `unseal.mode` | `kmip` | yes | |
+| `unseal.kmip.endpoint` | string `host:port` | yes | the KMIP server |
+| `unseal.kmip.kmsKeyId` | string | yes | id of the active wrapping key on the KMIP server |
+| `unseal.kmip.clientSecretRef.name` | string | yes | Secret with `tls.crt` and `tls.key` (see below for how it is created) |
+| `unseal.kmip.caSecretRef` or `caConfigMapRef` | `{name, key}` | no | CA of the server certificate; not both |
+| `unseal.kmip.csr.enabled` | bool | no | create the client key in the cluster (two phases) |
+| `unseal.kmip.csr.certificate` | PEM string | phase 2 | the signed, public certificate |
+| `unseal.kmip.clientCertificate.warnDays` | int | no | default 30 |
+
+Every other `unseal.kmip` key (`serverName`, `timeout`, `encryptAlg`, `tls12Ciphers`, `certKey`, `keyKey`) is optional.
+
+```yaml
+tls: {certManager: {issuerRef: {name: platform-ca, kind: ClusterIssuer}}}
+init: {pgpPublicKeys: [<base64 key 1>, <base64 key 2>, <base64 key 3>, <base64 key 4>, <base64 key 5>]}
+unseal:
+  mode: kmip
+  kmip:
+    endpoint: kmip.example.internal:5696
+    kmsKeyId: "<key id>"
+    clientSecretRef: {name: openbao-kmip-client}
+    caConfigMapRef: {name: kmip-server-ca, key: ca.crt}
+```
+
+## Request the KMIP client certificate in the cluster
+
+Some KMIP services sign the client certificate from a certificate request, so the private key never has to leave you. With
+`unseal.mode: kmip`, `unseal.kmip.csr.enabled: true` creates the key **inside the cluster**, where nobody sees it, in two phases:
+
+1. Install with `csr.enabled: true` and `unseal.kmip.clientSecretRef.name` (nothing else is needed). **Only** a one-time Job and its RBAC
+   render, no OpenBao server. The Job writes the key into the Secret of that name (key only, never printed) and publishes the request in
+   the ConfigMap `<name>-csr`. It never reads or replaces a Secret: a rerun with the Secret in place changes nothing.
+2. Sign the request (`kubectl get cm <name>-csr -n <ns> -o jsonpath='{.data.request\.csr}'`) with your KMIP service. The certificate it
+   returns is public. Run `helm upgrade ... -f my-values.yaml --set-file unseal.kmip.csr.certificate=cert.pem` with the full kmip values:
+   a hook first checks that the certificate belongs to the request's key and has not expired (otherwise the release fails and the hook's
+   log says why), and the platform installs with the certificate in its own ConfigMap `<name>-cert`, mounted next to the key (the
+   certificate is public and never enters the Secret, so nothing can read the key through it). The request Job and its RBAC disappear
+   with that upgrade. A new certificate for the same key: `helm upgrade` with it again; the pods restart.
+
+If the Secret exists but the ConfigMap `<name>-csr` is lost, the Job fails and says so: delete the Secret (only if nothing uses the key) and run step 1 again, or restore the ConfigMap from a copy of the request.
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `unseal.kmip.csr.enabled` | `false` | switch the two phase flow on |
+| `unseal.kmip.csr.certificate` | `""` | the signed certificate, PEM, public; empty means phase 1 |
+| `unseal.kmip.csr.keyType` | `ecdsa-p256` | `ecdsa-p256`, `ecdsa-p384`, `rsa-2048`, `rsa-3072`, `rsa-4096` |
+| `unseal.kmip.csr.subject.commonName` | `<fullname>-kmip-client` | subject CN of the request |
+| `unseal.kmip.csr.subject.organization` | `""` | subject O, omitted when empty |
+| `unseal.kmip.clientSecretRef.name` | (required) | the one name: the key Secret, and `<name>-csr` for the request |
+| `opensslImage` | `alpine/openssl`, pinned by tag and digest | used only by phase 1 and the check in phase 2 |
+
+The admission policy is named `<fullname>-<namespace>-kmip-csr`; a name over 63 characters is refused at render time.
+
+The Job's ServiceAccount may create Secrets and ConfigMaps but has no get, list or watch on Secrets, and a `ValidatingAdmissionPolicy`
+limits it to exactly that one Secret name and one ConfigMap name (RBAC cannot restrict `create` to a name). The cluster must serve
+`admissionregistration.k8s.io/v1` ValidatingAdmissionPolicy (Kubernetes 1.30 or later, as the chart requires). Renewal and details:
+[docs/design.md](docs/design.md).
+
 ## Test
 
 ```sh

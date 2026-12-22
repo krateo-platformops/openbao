@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 # service_registration "kubernetes": the server labels its own pod (active, sealed, initialized).
@@ -85,4 +86,5 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $fn }}-status}
 subjects:
   - {kind: ServiceAccount, name: {{ include "openbao.sa" (list . "status") }}, namespace: {{ $ns }}}
+{{- end }}
 {{- end }}

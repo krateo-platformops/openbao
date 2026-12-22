@@ -158,7 +158,16 @@ azure.workload.identity/use: "true"
   secret: {secretName: {{ $u.caSecretRef.name | quote }}, defaultMode: 0444}
 {{- else if eq $mode "kmip" }}
 - name: unseal-kmip-client
+{{- if include "openbao.csrInstall" . }}
+  # unseal.kmip.csr: the key from the Secret and the (public) certificate from its own ConfigMap, under the usual file names
+  projected:
+    defaultMode: 0440
+    sources:
+      - secret: {name: {{ $u.clientSecretRef.name | quote }}, items: [{key: {{ $u.clientSecretRef.keyKey | quote }}, path: {{ $u.clientSecretRef.keyKey | quote }}}]}
+      - configMap: {name: {{ include "openbao.csrCertConfigMap" . | quote }}, items: [{key: {{ $u.clientSecretRef.certKey | quote }}, path: {{ $u.clientSecretRef.certKey | quote }}}]}
+{{- else }}
   secret: {secretName: {{ $u.clientSecretRef.name | quote }}, defaultMode: 0440}
+{{- end }}
 {{- if $u.caSecretRef.name }}
 - name: unseal-kmip-ca
   secret: {secretName: {{ $u.caSecretRef.name | quote }}, defaultMode: 0444}

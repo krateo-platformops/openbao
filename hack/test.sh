@@ -5,7 +5,7 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 c=$("$here/hack/stamp.sh")
 out=$(mktemp -d)
-fixtures="shamir gcpckms awskms azurekeyvault pkcs11 transit kmip custom full"
+fixtures="shamir gcpckms awskms azurekeyvault pkcs11 transit kmip kmip-csr kmip-csr-cert custom full"
 
 echo "== helm lint (every fixture)"
 for f in $fixtures; do helm lint "$c" -f "$c/ci/values-$f.yaml" </dev/null | grep -E 'ERROR|chart\(s\)'; done
@@ -39,6 +39,9 @@ if grep -nE 'set -x|set -o xtrace|echo[^|]*\$(out|root|BAO_TOKEN|t)\b|printf[^|]
 
 echo "== helm unittest"
 helm unittest "$c" </dev/null
+
+echo "== KMIP certificate request scripts"
+sh "$here/hack/test-csr.sh"
 
 echo "== KMIP client certificate expiry check"
 sh "$here/hack/test-certcheck.sh"

@@ -1,0 +1,117 @@
+{{- include "openbao.validateCsr" . -}}
+{{- if include "openbao.csrOnly" . }}
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $u := .Values.unseal.kmip -}}
+{{- $secret := $u.clientSecretRef.name -}}
+{{- $cm := include "openbao.csrConfigMap" . -}}
+{{- $sa := printf "%s-kmip-csr" $fn -}}
+{{- $cn := default (printf "%s-kmip-client" $fn) $u.csr.subject.commonName -}}
+{{- $subject := printf "/CN=%s" $cn -}}
+{{- if $u.csr.subject.organization }}{{ $subject = printf "%s/O=%s" $subject $u.csr.subject.organization }}{{ end -}}
+# Phase 1 of unseal.kmip.csr: ONLY this is rendered, no OpenBao server. A one-time Job creates the private key inside the
+# cluster (memory volume), stores it as the Secret {{ $secret }} and publishes the certificate request in the ConfigMap {{ $cm }}.
+# Its ServiceAccount may create Secrets and ConfigMaps but can never read a Secret; the admission policy below lets it
+# create only the Secret and the ConfigMap named here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+rules:
+  # create cannot be limited to a name by RBAC: the ValidatingAdmissionPolicy {{ $fn }}-{{ $ns }}-kmip-csr does that.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $cm | quote }}]
+    verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+---
+{{ include "openbao.csrPolicy" (list . (printf "%s-%s-kmip-csr" $fn $ns) (list $sa) $secret $cm) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-kmip-csr
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "openbao.clientLabels" . | nindent 8 }}
+        app.kubernetes.io/component: kmip-csr
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $sa }}
+      {{- include "openbao.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: generate
+          image: {{ include "openbao.opensslImage" . | quote }}
+          imagePullPolicy: {{ .Values.opensslImage.pullPolicy }}
+          command: [sh, -c]
+          args: [{{ .Files.Get "files/csr/generate.sh" | quote }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: KEY_TYPE, value: {{ $u.csr.keyType | quote }}}
+            - {name: SUBJECT, value: {{ $subject | quote }}}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+      containers:
+        - name: publish
+          image: {{ include "openbao.toolsImage" . | quote }}
+          imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+          command: [sh, -c]
+          args: [{{ .Files.Get "files/csr/publish.sh" | quote }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: SECRET_NAME, value: {{ $secret | quote }}}
+            - {name: KEY_KEY, value: {{ $u.clientSecretRef.keyKey | quote }}}
+            - {name: CM_NAME, value: {{ $cm | quote }}}
+            - {name: KEY_TYPE, value: {{ $u.csr.keyType | quote }}}
+            - {name: NAMESPACE, value: {{ $ns | quote }}}
+            - {name: HOME, value: /tmp}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        # Memory backed: the private key exists as a file only here and in the Secret, never on a node disk.
+        - name: work
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - {name: tmp, emptyDir: {}}
+{{- end }}

@@ -1,0 +1,73 @@
+{{- if include "openbao.csrInstall" . }}
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $u := .Values.unseal.kmip -}}
+{{- $cm := include "openbao.csrConfigMap" . -}}
+# Phase 2 of unseal.kmip.csr. The signed certificate is PUBLIC, so it never goes into the Secret that holds the private key:
+# it is rendered into its own ConfigMap, and the server pods mount the key (from the Secret) and the certificate (from this
+# ConfigMap) together as one projected volume under the same file names. Nothing here can read or write a Secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "openbao.csrCertConfigMap" . }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+data:
+  {{ $u.clientSecretRef.certKey }}: |
+    {{- $u.csr.certificate | trim | nindent 4 }}
+---
+# Runs BEFORE the install or upgrade: refuses a certificate that was not issued for the key of the published request, an expired one
+# and anything that holds a private key, so the release fails with the reason in this Job's log. It has no ServiceAccount token and
+# no rights at all: the request comes from a ConfigMap volume, the certificate from the Job's own environment.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-kmip-cert
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "openbao.clientLabels" . | nindent 8 }}
+        app.kubernetes.io/component: kmip-cert
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- include "openbao.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: verify
+          image: {{ include "openbao.opensslImage" . | quote }}
+          imagePullPolicy: {{ .Values.opensslImage.pullPolicy }}
+          command: [sh, -c]
+          args: [{{ .Files.Get "files/csr/verify.sh" | quote }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: CM_NAME, value: {{ $cm | quote }}}
+            - {name: CERT_PEM, value: {{ $u.csr.certificate | quote }}}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: request, mountPath: /csr, readOnly: true}
+      volumes:
+        - name: work
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: request
+          configMap:
+            name: {{ $cm | quote }}
+            optional: true
+            items: [{key: request.csr, path: request.csr}]
+{{- end }}

@@ -1,3 +1,4 @@
+{{- if not (include "openbao.csrOnly" .) }}
 {{- if .Values.backup.enabled }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
@@ -46,7 +47,7 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           containers:
             - name: snapshot
-              image: {{ printf "%s:%s" .Values.backup.image.repository .Values.backup.image.tag | quote }}
+              image: {{ printf "%s:%s%s" .Values.backup.image.repository .Values.backup.image.tag (ternary (printf "@%s" .Values.backup.image.digest) "" (ne (default "" .Values.backup.image.digest) "")) | quote }}
               imagePullPolicy: {{ .Values.backup.image.pullPolicy }}
               securityContext:
                 allowPrivilegeEscalation: false
@@ -67,4 +68,5 @@ spec:
               secret:
                 secretName: {{ include "openbao.tlsSecret" . }}
                 items: [{key: ca.crt, path: ca.crt}]
+{{- end }}
 {{- end }}
