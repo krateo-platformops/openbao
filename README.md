@@ -49,7 +49,7 @@ gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 | `consumers[]` | `{name, serviceAccount, namespace, policy: {operations: [sign\|verify\|encrypt\|decrypt], keys: [...], listKeys: false, kv: [{path, capabilities: [create\|read\|update]}]}}`; `listKeys` adds `list` on `transit/keys` (names only); `kv` paths are exact (no `*`, `+`, `..`), grant `data/<path>` plus read-only `metadata/<path>`, never delete or list |
 | `status` | the `openbao-status` ConfigMap CronJob |
 | `conformanceProbe` | the `helm test` probe |
-| `networkPolicy` | ingress to 8200/8201; opt-in egress (`egress.enabled`, `kmipTo`, `extra`) |
+| `networkPolicy` | ingress to 8200/8201; opt-in egress (`egress.enabled`, `egress.apiServer` (required with egress: `mode` address or port), `kmipTo`, `extra`) |
 | `backup` | raft snapshots to an S3 bucket (off by default) |
 | `kmsPlugin` | apiserver Secret encryption artifacts (off by default, controlled clusters only) |
 

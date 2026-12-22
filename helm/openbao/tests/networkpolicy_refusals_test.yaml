@@ -1,0 +1,49 @@
+suite: NetworkPolicy egress refusals
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/networkpolicy.yaml]
+tests:
+  - it: egress on without an apiServer mode is refused and names the key
+    values: [../ci/values-kmip.yaml]
+    set: {networkPolicy.egress.enabled: true}
+    asserts:
+      - failedTemplate: {errorPattern: "networkPolicy.egress.apiServer.mode is required"}
+  - it: mode address without cidrs is refused
+    values: [../ci/values-kmip.yaml]
+    set:
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.apiServer: {mode: address}
+    asserts:
+      - failedTemplate: {errorPattern: "apiServer.cidrs is required in mode address"}
+  - it: mode port without ports is refused
+    values: [../ci/values-kmip.yaml]
+    set:
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.apiServer: {mode: port}
+    asserts:
+      - failedTemplate: {errorPattern: "apiServer.ports is required in mode port"}
+  - it: mode port with 443 is refused
+    values: [../ci/values-kmip.yaml]
+    set:
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.apiServer: {mode: port, ports: [6443, 443]}
+    asserts:
+      - failedTemplate: {errorPattern: "must not contain 443 in mode port"}
+  - it: mode port with cidrs is refused
+    values: [../ci/values-kmip.yaml]
+    set:
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.apiServer: {mode: port, ports: [6443], cidrs: [10.0.0.0/8]}
+    asserts:
+      - failedTemplate: {errorPattern: "cidrs must be empty in mode port"}
+  - it: an extra entry with 443 and no destination is refused
+    values: [../ci/values-shamir.yaml]
+    set:
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.apiServer: {mode: port, ports: [6443]}
+      networkPolicy.egress.extra: [{ports: [443]}]
+    asserts:
+      - failedTemplate: {errorPattern: "opens them to every destination"}
+  - it: with egress off, apiServer is not needed
+    values: [../ci/values-kmip.yaml]
+    asserts:
+      - equal: {path: spec.policyTypes, value: [Ingress]}

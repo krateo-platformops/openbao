@@ -60,6 +60,13 @@ mutate "backup: explicit identity"          identity_backup_refusal_test.yaml $H
 mutate "gcpckms: a credential counts"       identity_test.yaml $H '(or $u.credentialsSecretRef.name $u.gcpServiceAccount $u.ambientIdentity)' '(or $u.gcpServiceAccount $u.ambientIdentity)'
 mutate "egress: policy type follows the switch" networkpolicy_test.yaml templates/networkpolicy.yaml 'policyTypes: [Ingress{{ if .Values.networkPolicy.egress.enabled }}, Egress{{ end }}]' 'policyTypes: [Ingress]'
 mutate "egress: KMIP port from the endpoint" networkpolicy_test.yaml templates/networkpolicy.yaml '(regexFind ":[0-9]+$" .Values.unseal.kmip.endpoint)' '(regexFind ":5696$" .Values.unseal.kmip.endpoint)'
+mutate "egress api: a mode is required" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if not $a.mode -}}' '{{- if and false (not $a.mode) -}}'
+mutate "egress api: address needs cidrs" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if not $a.cidrs -}}' '{{- if and false (not $a.cidrs) -}}'
+mutate "egress api: address defaults to 443" networkpolicy_test.yaml templates/_helpers.tpl '$a.ports | default (list 443)' '$a.ports | default (list 80)'
+mutate "egress api: port needs ports" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if not $a.ports -}}' '{{- if and false (not $a.ports) -}}'
+mutate "egress api: port refuses 443" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if has "443" ($a.ports | toStrings) -}}' '{{- if and false (has "443" ($a.ports | toStrings)) -}}'
+mutate "egress api: port refuses cidrs" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if $a.cidrs -}}' '{{- if and false $a.cidrs -}}'
+mutate "egress extra: no destination refuses 443" networkpolicy_refusals_test.yaml templates/networkpolicy.yaml '{{- if has "443" (.ports | toStrings) }}' '{{- if and false (has "443" (.ports | toStrings)) }}'
 mutate "kmip: stanza carries the key id"    kmip_test.yaml templates/_unseal.tpl '  kms_key_id  = {{ $u.kmsKeyId | quote }}' '  kms_key_id  = "0"'
 mutate "kmip: client key is a mounted file" kmip_test.yaml templates/_unseal.tpl '  client_key  = "/openbao/unseal/kmip/client/{{ $u.clientSecretRef.keyKey }}"' '  client_key  = "/openbao/unseal/kmip/client/none"'
 

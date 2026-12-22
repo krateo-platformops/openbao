@@ -17,7 +17,8 @@ unseal:
 networkPolicy:
   egress:
     enabled: false
-    kmipTo: [{cidr: 10.20.0.0/24}]
+    apiServer: {mode: address, cidrs: [10.96.0.1/32]}   # required when egress is on: address (cidrs) or port (ports)
+    kmipTo: [{cidr: 10.20.0.0/24}]                      # empty means any destination on the KMIP port
 init:
   shares: 5
   threshold: 3

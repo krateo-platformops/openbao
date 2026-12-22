@@ -307,3 +307,36 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- range fromJsonArray (include "openbao.allConsumers" .) -}}{{- if .ns -}}{{- $_ := set $n .ns true -}}{{- end -}}{{- end -}}
 {{- keys $n | sortAlpha | toJson -}}
 {{- end -}}
+
+{{/*
+The egress rule towards the Kubernetes API. There is no default that opens anything: the install chooses.
+  mode address: the API server is reachable at known addresses; `cidrs` required, on `ports` (443 when empty).
+  mode port:    the API server address is on every node, so an ipBlock never selects it on some network plugins
+                (measured on Cilium); `ports` required, 443 refused (it would open the whole Internet), no cidrs.
+*/}}
+{{- define "openbao.egressApiRule" -}}
+{{- $a := .Values.networkPolicy.egress.apiServer -}}
+{{- if not $a.mode -}}{{ fail "networkPolicy.egress.apiServer.mode is required when networkPolicy.egress.enabled is true: choose address (set cidrs) or port (set ports other than 443)" }}{{- end -}}
+{{- if eq $a.mode "address" -}}
+{{- if not $a.cidrs -}}{{ fail "networkPolicy.egress.apiServer.cidrs is required in mode address: the address(es) of the Kubernetes API server" }}{{- end -}}
+{{- $ports := $a.ports | default (list 443) -}}
+- to:
+{{- range $a.cidrs }}
+    - ipBlock: {cidr: {{ . | quote }}}
+{{- end }}
+  ports:
+{{- range $ports }}
+    - {protocol: TCP, port: {{ . }}}
+{{- end }}
+{{- else if eq $a.mode "port" -}}
+{{- if $a.cidrs -}}{{ fail "networkPolicy.egress.apiServer.cidrs must be empty in mode port: the rule is by port only" }}{{- end -}}
+{{- if not $a.ports -}}{{ fail "networkPolicy.egress.apiServer.ports is required in mode port: the port(s) the API server listens on, other than 443" }}{{- end -}}
+{{- if has "443" ($a.ports | toStrings) -}}{{ fail "networkPolicy.egress.apiServer.ports must not contain 443 in mode port: a rule by port alone would open 443 to the whole Internet; use mode address with cidrs" }}{{- end -}}
+- ports:
+{{- range $a.ports }}
+    - {protocol: TCP, port: {{ . }}}
+{{- end }}
+{{- else -}}
+{{ fail (printf "networkPolicy.egress.apiServer.mode %q is not valid: use address or port" $a.mode) }}
+{{- end -}}
+{{- end -}}
