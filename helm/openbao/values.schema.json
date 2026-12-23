@@ -188,6 +188,15 @@
         "type": "string"
       }
     },
+    "listener": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "unauthedGenerateRoot": {
+          "type": "boolean"
+        }
+      }
+    },
     "extraEnv": {
       "type": "array",
       "items": {
@@ -753,10 +762,17 @@
                   "key": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "prefix": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "file://"
+                    ]
                   }
                 }
               },
-              "description": "Each entry mounts one Secret key as a file and sets the seal setting to its path."
+              "description": "Each entry mounts one Secret key as a file and sets the seal setting to its path (prefix file:// for seals that take a URL, such as static)."
             },
             "secretEnv": {
               "type": "array",
@@ -857,6 +873,8 @@
               "type": {
                 "enum": [
                   "ed25519",
+                  "ecdsa-p256",
+                  "ecdsa-p384",
                   "aes256-gcm96"
                 ]
               },
@@ -915,6 +933,13 @@
             "type": "string",
             "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
             "maxLength": 63
+          },
+          "podLabels": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "string"
+            }
           },
           "policy": {
             "type": "object",

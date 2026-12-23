@@ -212,7 +212,11 @@ ServiceAccount, bound to `system:auth-delegator`, to review tokens), enable the 
 (`reconciler`, `status`, `snapshot`) and create three Kubernetes-auth roles bound to the chart's ServiceAccounts
 `<release>-reconciler`, `-status`, `-snapshot`. It then revokes the root token. Every later run logs in with its own
 ServiceAccount token and receives a token with a 15-minute TTL under a narrow policy. If you ever need a root token,
-generate one with the recovery shares (`bao operator generate-root`) and revoke it afterwards.
+the recovery shares can make one, but OpenBao 2.x disables the unauthenticated `sys/generate-root` endpoints by default (and
+the authenticated `sys/generate-root-token` needs a token that already exists). So set `listener.unauthedGenerateRoot: true` for
+the short time it takes (`helm upgrade`, restart the pods, `bao write -f sys/generate-root/attempt`, then `bao write
+sys/generate-root/update key=<recovery part> nonce=<nonce>` with threshold parts, `bao operator generate-root -decode=...`), use the
+root token, revoke it, and set the value back to `false`. The recovery parts alone never give access without that switch.
 
 The three policies are written at init only. If a later chart version needs a new path for one of them, that version's
 changelog says so and gives the `bao policy write` command; the reconciler cannot rewrite its own policy by design.
@@ -358,7 +362,7 @@ manage).
 ## NetworkPolicy
 
 `networkPolicy.enabled` (default `true`) selects the server pods and admits ingress only from: server pods (8200, 8201);
-this chart's own job pods in the release namespace (8200); the namespaces of declared consumers and of
+this chart's own job pods in the release namespace (8200); the namespaces of declared consumers (or only the pods matching `consumers[].podLabels`, when every consumer of that namespace sets them; an `extraIngress` entry for the same namespace admits the whole namespace again) and of
 `networkPolicy.extraIngress[].namespace` (8200); and `extraIngress[].cidr` blocks (8200). Egress is not restricted unless
 `networkPolicy.egress.enabled` is `true`; then the server pods may reach DNS, their peers (8200, 8201), the Kubernetes API
 (as you choose in `egress.apiServer`, below), the KMIP endpoint's port in mode `kmip` (taken from `unseal.kmip.endpoint`,

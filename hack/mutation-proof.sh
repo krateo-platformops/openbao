@@ -13,7 +13,7 @@ fail=0
 suite() { helm unittest -f "tests/$1" "$2" </dev/null >/dev/null 2>&1; }
 
 echo "== control: the unmutated chart passes every covering suite"
-for s in kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml; do
+for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml; do
   suite "$s" "$base" || { echo "FAIL control: $s"; exit 1; }
 done
 echo "ok"
@@ -49,6 +49,7 @@ mutate "kmip: schema is closed"             kmip_refusals_test.yaml values.schem
 mutate "custom: type required"              custom_refusals_test.yaml $H '{{- if not $u.type -}}' '{{- if false -}}'
 mutate "custom: typed modes keep their rules" custom_refusals_test.yaml $H '(list "gcpckms" "awskms" "azurekeyvault" "pkcs11" "transit" "kmip" "shamir")' '(list "none")'
 mutate "custom: plugin image xor command"   custom_refusals_test.yaml $H '{{- if and $u.plugin.image $u.plugin.command -}}' '{{- if false -}}'
+mutate "custom: secretFiles prefix is rendered" custom_test.yaml templates/_unseal.tpl '"{{ default "" $f.prefix }}/openbao/unseal/custom' '"/openbao/unseal/custom'
 mutate "custom: credential-like names"      custom_refusals_test.yaml $H '{{- if regexMatch (include "openbao.credentialLikeName" $) $k -}}' '{{- if false -}}'
 mutate "custom: key material in a value"    custom_refusals_test.yaml $H '(?i)BEGIN [A-Z ]*PRIVATE KEY|' '(?i)NOMATCH|'
 mutate "custom: setting set twice"          custom_refusals_test.yaml $H '{{- if hasKey $set .setting -}}' '{{- if false -}}'
@@ -60,6 +61,12 @@ mutate "backup: explicit identity"          identity_backup_refusal_test.yaml $H
 mutate "gcpckms: a credential counts"       identity_test.yaml $H '(or $u.credentialsSecretRef.name $u.gcpServiceAccount $u.ambientIdentity)' '(or $u.gcpServiceAccount $u.ambientIdentity)'
 mutate "egress: policy type follows the switch" networkpolicy_test.yaml templates/networkpolicy.yaml 'policyTypes: [Ingress{{ if .Values.networkPolicy.egress.enabled }}, Egress{{ end }}]' 'policyTypes: [Ingress]'
 mutate "egress: KMIP port from the endpoint" networkpolicy_test.yaml templates/networkpolicy.yaml '(regexFind ":[0-9]+$" .Values.unseal.kmip.endpoint)' '(regexFind ":5696$" .Values.unseal.kmip.endpoint)'
+mutate "break glass: generate-root is off by default" signing_keys_test.yaml templates/configmap.yaml '{{- if .Values.listener.unauthedGenerateRoot }}' '{{- if true }}'
+mutate "consumer podLabels: dropped from the rule" signing_keys_test.yaml templates/networkpolicy.yaml '{{- if and .ns .podLabels }}' '{{- if false }}'
+mutate "consumer podLabels: labelled namespace stays closed" signing_keys_test.yaml templates/networkpolicy.yaml '{{- if and .ns (not .podLabels) }}' '{{- if .ns }}'
+mutate "consumer podLabels: mixed namespace refused" signing_keys_test.yaml $H '{{- if hasKey $unl $ns -}}' '{{- if false -}}'
+mutate "audience: back on the chart's own roles" signing_keys_test.yaml files/init.sh 'token_policies="$r" token_ttl="$TOKEN_TTL" token_max_ttl=30m' 'token_policies="$r" token_ttl="$TOKEN_TTL" token_max_ttl=30m $AUD'
+mutate "signing keys: ecdsa accepted for sign and verify" signing_keys_test.yaml $H '(list "ed25519" "ecdsa-p256" "ecdsa-p384")' '(list "ed25519")'
 mutate "egress api: a mode is required" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if not $a.mode -}}' '{{- if and false (not $a.mode) -}}'
 mutate "egress api: address needs cidrs" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if not $a.cidrs -}}' '{{- if and false (not $a.cidrs) -}}'
 mutate "egress api: address defaults to 443" networkpolicy_test.yaml templates/_helpers.tpl '$a.ports | default (list 443)' '$a.ports | default (list 80)'

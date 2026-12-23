@@ -73,10 +73,10 @@ bao secrets list -format=json | grep -q '"transit/"' || bao secrets enable -path
 for p in reconciler status snapshot; do
   bao policy write "$p" "/ops/policy-$p.hcl"
 done
-AUD=""; [ -n "${K8S_AUDIENCE:-}" ] && AUD="audience=$K8S_AUDIENCE"
+# the chart's own jobs log in with their default ServiceAccount token: auth.kubernetes.audience applies to consumer roles only
 for r in reconciler status snapshot; do
   # shellcheck disable=SC2086
   bao write "auth/kubernetes/role/$r" bound_service_account_names="${SA_PREFIX}-$r" \
-    bound_service_account_namespaces="$RELEASE_NS" token_policies="$r" token_ttl="$TOKEN_TTL" token_max_ttl=30m $AUD
+    bound_service_account_namespaces="$RELEASE_NS" token_policies="$r" token_ttl="$TOKEN_TTL" token_max_ttl=30m
 done
 log "bootstrap done; the root token is revoked on exit"

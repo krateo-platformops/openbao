@@ -22,6 +22,9 @@ data:
       tls_key_file     = "/openbao/tls/tls.key"
       tls_min_version  = "tls12"
       tls_auto_reload  = true
+    {{- if .Values.listener.unauthedGenerateRoot }}
+      disable_unauthed_generate_root_endpoints = false
+    {{- end }}
     }
 
     storage "raft" {

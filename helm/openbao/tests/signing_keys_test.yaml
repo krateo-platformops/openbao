@@ -1,0 +1,93 @@
+suite: signing keys (ed25519, ecdsa) and exact KV paths for consumers
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/ops-configmaps.yaml, templates/configmap.yaml]
+values: [../ci/values-shamir.yaml]
+tests:
+  - it: an ecdsa-p256 key can sign and verify, and a consumer may also hold one exact KV path
+    documentSelector: {path: metadata.name, value: openbao-ops}
+    set:
+      kv.enabled: true
+      transit.keys: [{name: k, type: ecdsa-p256, exportable: false}]
+      consumers:
+        - {name: c, serviceAccount: a, namespace: n, policy: {operations: [sign], keys: [k], kv: [{path: head/k, capabilities: [create, read, update]}]}}
+        - {name: v, serviceAccount: b, namespace: n, policy: {operations: [verify], keys: [k]}}
+    asserts:
+      - matchRegex: {path: 'data["policy-consumer-c.hcl"]', pattern: 'path "transit/sign/k/\*"'}
+      - matchRegex: {path: 'data["policy-consumer-c.hcl"]', pattern: 'path "secret/data/head/k" \{\n +capabilities = \["create", "read", "update"\]'}
+      - notMatchRegex: {path: 'data["policy-consumer-c.hcl"]', pattern: 'verify|rotate|export|delete'}
+      - notMatchRegex: {path: 'data["policy-consumer-v.hcl"]', pattern: 'transit/sign'}
+  - it: auth.kubernetes.audience is applied to consumer roles only, never to the chart's own roles
+    documentSelector: {path: metadata.name, value: openbao-scripts}
+    set: {auth.kubernetes.audience: audit-signer}
+    asserts:
+      - matchRegex: {path: 'data["init.sh"]', pattern: 'token_max_ttl=30m\n'}
+      - notMatchRegex: {path: 'data["init.sh"]', pattern: 'token_max_ttl=30m \$AUD'}
+      - matchRegex: {path: 'data["reconcile.sh"]', pattern: 'token_max_ttl=1h \$AUD'}
+  - it: the unauthenticated generate-root endpoints stay disabled unless break glass is switched on
+    template: templates/configmap.yaml
+    asserts:
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'disable_unauthed_generate_root_endpoints'}
+  - it: listener.unauthedGenerateRoot switches them on for the listener
+    template: templates/configmap.yaml
+    set: {listener.unauthedGenerateRoot: true}
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'tls_auto_reload  = true\n +disable_unauthed_generate_root_endpoints = false\n *\}'}
+---
+suite: consumer podLabels narrow the ingress rule
+templates: [networkpolicy.yaml]
+set:
+  tls: {certManager: {issuerRef: {name: ca}}}
+  init: {enabled: false}
+  transit: {keys: [{name: k, type: ecdsa-p256}]}
+  consumers:
+    - {name: a, serviceAccount: sa-a, namespace: team, policy: {operations: [sign], keys: [k]}, podLabels: {job: seal}}
+    - {name: b, serviceAccount: sa-b, namespace: other, policy: {operations: [verify], keys: [k]}}
+tests:
+  - it: the labelled consumer gets a namespace AND pod selector
+    asserts:
+      - contains:
+          path: spec.ingress
+          content:
+            from:
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: team}}
+                podSelector: {matchLabels: {job: seal}}
+            ports: [{protocol: TCP, port: 8200}]
+  - it: the labelled consumer's namespace is not admitted as a whole
+    asserts:
+      - notContains:
+          path: spec.ingress
+          content:
+            from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: team}}}]
+            ports: [{protocol: TCP, port: 8200}]
+  - it: an unlabelled consumer still gets its whole namespace
+    asserts:
+      - contains:
+          path: spec.ingress
+          content:
+            from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: other}}}]
+            ports: [{protocol: TCP, port: 8200}]
+---
+suite: consumer podLabels are refused when they would count for nothing
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml]
+values: [../ci/values-shamir.yaml]
+tests:
+  - it: refuses an empty podLabels map
+    set:
+      transit.keys: [{name: k, type: ecdsa-p256}]
+      consumers: [{name: a, serviceAccount: sa-a, namespace: team, policy: {operations: [sign], keys: [k]}, podLabels: {}}]
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a labelled and an unlabelled consumer in one namespace
+    set:
+      transit.keys: [{name: k, type: ecdsa-p256}]
+      consumers:
+        - {name: a, serviceAccount: sa-a, namespace: team, policy: {operations: [sign], keys: [k]}, podLabels: {job: seal}}
+        - {name: b, serviceAccount: sa-b, namespace: team, policy: {operations: [verify], keys: [k]}}
+    asserts: [{failedTemplate: {errorPattern: "podLabels but .* in the same namespace"}}]
+  - it: accepts labels on every consumer of a namespace
+    set:
+      transit.keys: [{name: k, type: ecdsa-p256}]
+      consumers:
+        - {name: a, serviceAccount: sa-a, namespace: team, policy: {operations: [sign], keys: [k]}, podLabels: {job: seal}}
+        - {name: b, serviceAccount: sa-b, namespace: team, policy: {operations: [verify], keys: [k]}, podLabels: {job: verify}}
+    asserts: [{notFailedTemplate: {}}]
