@@ -293,6 +293,9 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- $lab := dict -}}{{- $unl := dict -}}
+{{- range fromJsonArray (include "openbao.allConsumers" .) -}}{{- if .ns -}}{{- if .podLabels -}}{{- $_ := set $lab .ns .name -}}{{- else -}}{{- $_ := set $unl .ns .name -}}{{- end -}}{{- end -}}{{- end -}}
+{{- range $ns, $n := $lab -}}{{- if hasKey $unl $ns -}}{{ fail (printf "consumers: %q sets podLabels but %q in the same namespace %q does not; the unlabelled one admits the whole namespace, so the labels would count for nothing. Give every consumer of that namespace podLabels, or none" $n (get $unl $ns) $ns) }}{{- end -}}{{- end -}}
 {{- if and .Values.kmsPlugin.enabled (not .Values.kmsPlugin.approle.secretName) (.Values.kmsPlugin.daemonSet.enabled) -}}{{ fail "kmsPlugin.approle.secretName is required for the DaemonSet" }}{{- end -}}
 {{- end -}}
 

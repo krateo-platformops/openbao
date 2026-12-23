@@ -66,3 +66,28 @@ tests:
           content:
             from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: other}}}]
             ports: [{protocol: TCP, port: 8200}]
+---
+suite: consumer podLabels are refused when they would count for nothing
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml]
+values: [../ci/values-shamir.yaml]
+tests:
+  - it: refuses an empty podLabels map
+    set:
+      transit.keys: [{name: k, type: ecdsa-p256}]
+      consumers: [{name: a, serviceAccount: sa-a, namespace: team, policy: {operations: [sign], keys: [k]}, podLabels: {}}]
+    asserts: [{failedTemplate: {}}]
+  - it: refuses a labelled and an unlabelled consumer in one namespace
+    set:
+      transit.keys: [{name: k, type: ecdsa-p256}]
+      consumers:
+        - {name: a, serviceAccount: sa-a, namespace: team, policy: {operations: [sign], keys: [k]}, podLabels: {job: seal}}
+        - {name: b, serviceAccount: sa-b, namespace: team, policy: {operations: [verify], keys: [k]}}
+    asserts: [{failedTemplate: {errorPattern: "podLabels but .* in the same namespace"}}]
+  - it: accepts labels on every consumer of a namespace
+    set:
+      transit.keys: [{name: k, type: ecdsa-p256}]
+      consumers:
+        - {name: a, serviceAccount: sa-a, namespace: team, policy: {operations: [sign], keys: [k]}, podLabels: {job: seal}}
+        - {name: b, serviceAccount: sa-b, namespace: team, policy: {operations: [verify], keys: [k]}, podLabels: {job: verify}}
+    asserts: [{notFailedTemplate: {}}]

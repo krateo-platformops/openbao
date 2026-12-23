@@ -210,7 +210,8 @@ consumers: []
 #   serviceAccount: audit-signer
 #   namespace: krateo-system
 #   policy: {operations: [sign], keys: [audit-checkpoint]}
-#   podLabels: {app.kubernetes.io/component: seal}   # optional: admit only pods with these labels (in that namespace) on 8200, not the whole namespace
+#   podLabels: {app.kubernetes.io/component: seal}   # optional, at least one label: admit only pods with these labels (in that namespace) on 8200, not the whole namespace.
+#   # All consumers of one namespace must set podLabels or none must (mixed is refused at render). A `networkPolicy.extraIngress` entry for the same namespace admits the whole namespace again.
 # - name: object-store
 #   serviceAccount: store
 #   namespace: storage

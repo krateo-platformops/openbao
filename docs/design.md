@@ -362,7 +362,7 @@ manage).
 ## NetworkPolicy
 
 `networkPolicy.enabled` (default `true`) selects the server pods and admits ingress only from: server pods (8200, 8201);
-this chart's own job pods in the release namespace (8200); the namespaces of declared consumers and of
+this chart's own job pods in the release namespace (8200); the namespaces of declared consumers (or only the pods matching `consumers[].podLabels`, when every consumer of that namespace sets them; an `extraIngress` entry for the same namespace admits the whole namespace again) and of
 `networkPolicy.extraIngress[].namespace` (8200); and `extraIngress[].cidr` blocks (8200). Egress is not restricted unless
 `networkPolicy.egress.enabled` is `true`; then the server pods may reach DNS, their peers (8200, 8201), the Kubernetes API
 (as you choose in `egress.apiServer`, below), the KMIP endpoint's port in mode `kmip` (taken from `unseal.kmip.endpoint`,

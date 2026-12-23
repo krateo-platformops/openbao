@@ -934,11 +934,14 @@
             "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
             "maxLength": 63
           },
-"podLabels": {
+          "podLabels": {
             "type": "object",
-            "additionalProperties": {"type": "string"}
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "string"
+            }
           },
-                    "policy": {
+          "policy": {
             "type": "object",
             "additionalProperties": false,
             "required": [

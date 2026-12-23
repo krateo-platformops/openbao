@@ -4,12 +4,12 @@
 
 ### Fixed
 
-- `auth.kubernetes.audience` was also put on the chart's own roles (`reconciler`, `status`, `snapshot`), whose jobs log in with the default ServiceAccount token, so with an audience set the post-install reconcile could never log in and the release failed after its timeout. The audience now applies to consumer roles only.
+- `auth.kubernetes.audience` was also put on the chart's own roles (`reconciler`, `status`, `snapshot`), whose jobs log in with the default ServiceAccount token, so with an audience set the post-install reconcile could never log in and the release failed after its timeout. The audience now applies to consumer roles only. **Existing installs that set an audience:** the three own roles are written by the init job on first initialisation only, so they keep the audience they were given. Rewrite them once, without `audience`: `bao write auth/kubernetes/role/<reconciler|status|snapshot> bound_service_account_names=<release>-<role> bound_service_account_namespaces=<namespace> token_policies=<role> token_ttl=<ttl> token_max_ttl=30m` (with the root token or a token that may write roles), or reinstall. Installs without an audience are not affected.
 
 ### Added
 
 - `listener.unauthedGenerateRoot` (default `false`): break-glass switch. It turns on the unauthenticated `sys/generate-root` endpoints, which OpenBao disables by default; with auto-unseal the init job revokes the only root token, so recovery parts alone cannot make a new one until this is on. Switch it off again after use. The recovery steps are in docs/design.md.
-- `consumers[].podLabels` (optional): the network policy then admits, on port 8200, only pods with these labels in the consumer's namespace instead of the whole namespace.
+- `consumers[].podLabels` (optional): the network policy then admits, on port 8200, only pods with these labels in the consumer's namespace instead of the whole namespace. Setting it on some consumers of a namespace and not on others is refused at render (the unlabelled one would admit the whole namespace); an empty map is refused by the schema.
 - `transit.keys[].type`: `ecdsa-p256` and `ecdsa-p384` next to `ed25519` for keys that sign and verify (consumers with `sign` or `verify`). A consumer may hold both a signing key and an exact KV path.
 - `unseal.custom.secretFiles[].prefix` (`""` or `file://`): for seals that take a URL, such as OpenBao's `static` seal (`type: static`, `settings: {current_key_id: ...}`, `secretFiles: [{setting: current_key, secretName: ..., key: ..., prefix: "file://"}]`).
 
