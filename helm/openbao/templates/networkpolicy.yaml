@@ -29,7 +29,7 @@ spec:
       ports:
         - {protocol: TCP, port: 8200}
     {{- $nss := dict }}
-    {{- range $allC }}{{- if .ns }}{{- $_ := set $nss .ns true }}{{- end }}{{- end }}
+    {{- range $allC }}{{- if and .ns (not .podLabels) }}{{- $_ := set $nss .ns true }}{{- end }}{{- end }}
     {{- range .Values.networkPolicy.extraIngress }}{{- if .namespace }}{{- $_ := set $nss .namespace true }}{{- end }}{{- end }}
     {{- range $n := keys $nss | sortAlpha }}
     # clients in {{ $n }}: API only
@@ -38,6 +38,18 @@ spec:
             matchLabels: {"kubernetes.io/metadata.name": {{ $n | quote }}}
       ports:
         - {protocol: TCP, port: 8200}
+    {{- end }}
+    {{- range $allC }}
+    {{- if and .ns .podLabels }}
+    # consumer {{ .name }}: only pods with these labels in {{ .ns }}, API only
+    - from:
+        - namespaceSelector:
+            matchLabels: {"kubernetes.io/metadata.name": {{ .ns | quote }}}
+          podSelector:
+            matchLabels: {{ toJson .podLabels }}
+      ports:
+        - {protocol: TCP, port: 8200}
+    {{- end }}
     {{- end }}
     {{- range .Values.networkPolicy.extraIngress }}
     {{- if .cidr }}

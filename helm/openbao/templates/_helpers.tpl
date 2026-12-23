@@ -193,7 +193,7 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- define "openbao.allConsumers" -}}
 {{- $c := list -}}
 {{- range .Values.consumers -}}
-{{- $c = append $c (dict "name" .name "sa" .serviceAccount "ns" .namespace "operations" .policy.operations "keys" .policy.keys "listKeys" (default false .policy.listKeys) "kv" (default (list) .policy.kv)) -}}
+{{- $c = append $c (dict "name" .name "sa" .serviceAccount "ns" .namespace "operations" .policy.operations "keys" .policy.keys "listKeys" (default false .policy.listKeys) "kv" (default (list) .policy.kv) "podLabels" (default (dict) .podLabels)) -}}
 {{- end -}}
 {{- if .Values.conformanceProbe.enabled -}}
 {{- $c = append $c (dict "name" "conformance-probe" "sa" (include "openbao.sa" (list . "conformance-consumer")) "ns" .Release.Namespace "operations" (list "sign" "verify") "keys" (list .Values.conformanceProbe.keyName)) -}}
@@ -288,7 +288,7 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- if not (hasKey $byName .) -}}{{ fail (printf "consumer %q names key %q which is not in transit.keys" $c.name .) }}{{- end -}}
 {{- $t := get $byName . -}}
 {{- range $c.operations -}}
-{{- if and (has . (list "sign" "verify")) (ne $t "ed25519") -}}{{ fail (printf "consumer %q: %s needs an ed25519 key, %q is %s" $c.name . $c.keys $t) }}{{- end -}}
+{{- if and (has . (list "sign" "verify")) (not (has $t (list "ed25519" "ecdsa-p256" "ecdsa-p384"))) -}}{{ fail (printf "consumer %q: %s needs a signing key (ed25519, ecdsa-p256 or ecdsa-p384), %q is %s" $c.name . $c.keys $t) }}{{- end -}}
 {{- if and (has . (list "encrypt" "decrypt")) (ne $t "aes256-gcm96") -}}{{ fail (printf "consumer %q: %s needs an aes256-gcm96 key, %q is %s" $c.name . $c.keys $t) }}{{- end -}}
 {{- end -}}
 {{- end -}}

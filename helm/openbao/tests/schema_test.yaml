@@ -44,7 +44,7 @@ tests:
     set:
       transit.keys: [{name: k, type: aes256-gcm96}]
       consumers: [{name: c, serviceAccount: a, namespace: n, policy: {operations: [sign], keys: [k]}}]
-    asserts: [{failedTemplate: {errorPattern: 'needs an ed25519 key'}}]
+    asserts: [{failedTemplate: {errorPattern: 'needs a signing key'}}]
   - it: refuses encrypting with a signing key
     set:
       transit.keys: [{name: k, type: ed25519}]

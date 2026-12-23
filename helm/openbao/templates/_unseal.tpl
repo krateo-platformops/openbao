@@ -84,7 +84,7 @@ seal {{ $u.type | quote }} {
   {{ $k }} = {{ $v | quote }}
 {{- end }}
 {{- range $i, $f := $u.secretFiles }}
-  {{ $f.setting }} = "/openbao/unseal/custom/{{ $i }}/{{ $f.key }}"
+  {{ $f.setting }} = "{{ $f.prefix }}/openbao/unseal/custom/{{ $i }}/{{ $f.key }}"
 {{- end }}
 }
 {{- end }}

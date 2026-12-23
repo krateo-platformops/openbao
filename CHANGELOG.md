@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- `auth.kubernetes.audience` was also put on the chart's own roles (`reconciler`, `status`, `snapshot`), whose jobs log in with the default ServiceAccount token, so with an audience set the post-install reconcile could never log in and the release failed after its timeout. The audience now applies to consumer roles only.
+
+### Added
+
+- `listener.unauthedGenerateRoot` (default `false`): break-glass switch. It turns on the unauthenticated `sys/generate-root` endpoints, which OpenBao disables by default; with auto-unseal the init job revokes the only root token, so recovery parts alone cannot make a new one until this is on. Switch it off again after use. The recovery steps are in docs/design.md.
+- `consumers[].podLabels` (optional): the network policy then admits, on port 8200, only pods with these labels in the consumer's namespace instead of the whole namespace.
+- `transit.keys[].type`: `ecdsa-p256` and `ecdsa-p384` next to `ed25519` for keys that sign and verify (consumers with `sign` or `verify`). A consumer may hold both a signing key and an exact KV path.
+- `unseal.custom.secretFiles[].prefix` (`""` or `file://`): for seals that take a URL, such as OpenBao's `static` seal (`type: static`, `settings: {current_key_id: ...}`, `secretFiles: [{setting: current_key, secretName: ..., key: ..., prefix: "file://"}]`).
+
 ## 0.2.0
 
 ### Before you upgrade

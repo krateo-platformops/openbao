@@ -43,3 +43,9 @@ tests:
     set: {unseal.custom.settings.client_cert: a}
     asserts: [{notFailedTemplate: {}}]
     template: templates/configmap.yaml
+  - it: a secretFiles prefix (file://) is put in front of the path, for seals that take a URL such as static
+    template: templates/configmap.yaml
+    set:
+      unseal.custom.secretFiles: [{setting: current_key, secretName: static-seal, key: key, prefix: "file://"}]
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'current_key = "file:///openbao/unseal/custom/0/key"'}
