@@ -49,7 +49,7 @@ mutate "kmip: schema is closed"             kmip_refusals_test.yaml values.schem
 mutate "custom: type required"              custom_refusals_test.yaml $H '{{- if not $u.type -}}' '{{- if false -}}'
 mutate "custom: typed modes keep their rules" custom_refusals_test.yaml $H '(list "gcpckms" "awskms" "azurekeyvault" "pkcs11" "transit" "kmip" "shamir")' '(list "none")'
 mutate "custom: plugin image xor command"   custom_refusals_test.yaml $H '{{- if and $u.plugin.image $u.plugin.command -}}' '{{- if false -}}'
-mutate "custom: secretFiles prefix is rendered" custom_test.yaml templates/_unseal.tpl '"{{ $f.prefix }}/openbao/unseal/custom' '"/openbao/unseal/custom'
+mutate "custom: secretFiles prefix is rendered" custom_test.yaml templates/_unseal.tpl '"{{ default "" $f.prefix }}/openbao/unseal/custom' '"/openbao/unseal/custom'
 mutate "custom: credential-like names"      custom_refusals_test.yaml $H '{{- if regexMatch (include "openbao.credentialLikeName" $) $k -}}' '{{- if false -}}'
 mutate "custom: key material in a value"    custom_refusals_test.yaml $H '(?i)BEGIN [A-Z ]*PRIVATE KEY|' '(?i)NOMATCH|'
 mutate "custom: setting set twice"          custom_refusals_test.yaml $H '{{- if hasKey $set .setting -}}' '{{- if false -}}'
