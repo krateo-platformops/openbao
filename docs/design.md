@@ -390,6 +390,14 @@ from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_
 workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
 seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
 
+Restoring a snapshot into a release that uses another key works only while the source's key is still readable by the new
+release's client, so back the seal key up too.
+
+Restoring into a release in another namespace: the restored data carries the Kubernetes-auth roles of the source release, which
+are bound to the source namespace. The `reconcile` and `status` Jobs of the new release then fail to log in and the Job log says
+`cannot log in as the reconciler (is the cluster initialised, unsealed and bootstrapped?)`; logging in by hand answers
+`403 ... namespace not authorized`. Restore into a namespace of the same name as the source.
+
 ## Upgrades
 
 - `helm upgrade` rolls the StatefulSet one pod at a time (`RollingUpdate`, PDB `maxUnavailable: 1`). Take a raft snapshot first.
