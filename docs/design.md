@@ -21,7 +21,7 @@ Not in scope: a secrets (KV) engine, human SSO, multi-cluster replication, dev m
 | Network | Lateral reach to 8200/8201 | NetworkPolicy admits peers (8200, 8201), this chart's own jobs, and the namespaces of declared consumers and `networkPolicy.extraIngress` (8200 only). |
 | Transport | Eavesdropping, impersonation | API TLS 1.2+ from a cert-manager certificate (auto-reloaded on rotation); peers join over it with the issuer CA. The raft cluster port 8201 is always mutually authenticated with certificates OpenBao generates itself. |
 | Node loss | Availability | 3+ voters, required anti-affinity, `maxUnavailable: 1` PDB. |
-| Sealed or lost seal key | Data unrecoverable | Documented: back up the seal key by the provider's means; take raft snapshots (below). Losing the seal key loses the data. |
+| Sealed or lost seal key | Data unrecoverable | Documented: take raft snapshots and keep them safe (below). A snapshot restores into a release with a different seal key (measured with a test KMIP service), so losing the seal key does not lose the data as long as a snapshot exists; losing both does. |
 
 Out of scope: a compromised cluster-admin (can read pod memory, exec into pods, replace the chart's Jobs) and a
 compromised cloud IAM that can use the seal key. Both are the trust anchor of the host.
@@ -387,8 +387,21 @@ the KMIP port to any destination (give it cidrs or namespaces to narrow it), and
 (role `snapshot`, created at init, read-only on `sys/storage/raft/snapshot`), takes a raft snapshot, uploads it to
 the S3-compatible bucket in `backup.s3.*`, and expires old snapshots after `backup.s3.expireDays`. S3 credentials come
 from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) or from
-workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
-seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
+workload identity through `backup.serviceAccountAnnotations`. **A snapshot is as sensitive as the cluster's keys.** It does
+not need the seal key to be read: restoring it into another release (its own init, its own recovery shares, its own
+key-service key) makes the data readable there, Transit keys included (measured with a test KMIP service: a
+snapshot restored into a release sealed by a different key opened it, the old signature verified, and when that second key
+was destroyed the pods stayed closed, so the new key is what counts after a restore). Keep snapshots in a bucket only this
+release's backup job can write and only operators can read, encrypt them at rest with a key you control, and give the
+`snapshot` role and its token the care of a root credential. The seal key does not protect a copy of your data; it protects the
+running cluster. Test a restore before relying on it.
+
+Restoring into a release in another namespace: the restored data carries the Kubernetes-auth roles of the source release, which
+are bound to the source namespace. The `reconcile` and `status` Jobs of the new release then fail to log in and the Job log says
+`cannot log in as the reconciler (is the cluster initialised, unsealed and bootstrapped?)`; logging in by hand shows
+`403 ... namespace not authorized`. Restore into a namespace of the same name as the source. Otherwise the roles have to be rewritten by hand with a root token made
+from the source release's recovery shares (the init Job does not run again on an initialised cluster; this chart does not
+automate it and the way is not measured).
 
 ## Upgrades
 
