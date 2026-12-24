@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Docs and values comment for `listener.unauthedGenerateRoot`: `bao operator generate-root` (also with `-decode`) does not work, because it uses `sys/generate-root-token/...`, which the switch does not open. The documented steps now use `bao write` on `sys/generate-root/attempt` and `/update` and decode the token by hand (XOR with the otp).
+
+### Fixed
+
 - `auth.kubernetes.audience` was also put on the chart's own roles (`reconciler`, `status`, `snapshot`), whose jobs log in with the default ServiceAccount token, so with an audience set the post-install reconcile could never log in and the release failed after its timeout. The audience now applies to consumer roles only. **Existing installs that set an audience:** the three own roles are written by the init job on first initialisation only, so they keep the audience they were given. Rewrite them once, without `audience`: `bao write auth/kubernetes/role/<reconciler|status|snapshot> bound_service_account_names=<release>-<role> bound_service_account_namespaces=<namespace> token_policies=<role> token_ttl=<ttl> token_max_ttl=30m` (with the root token or a token that may write roles), or reinstall. Installs without an audience are not affected.
 
 ### Added
