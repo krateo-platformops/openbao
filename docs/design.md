@@ -215,8 +215,11 @@ ServiceAccount token and receives a token with a 15-minute TTL under a narrow po
 the recovery shares can make one, but OpenBao 2.x disables the unauthenticated `sys/generate-root` endpoints by default (and
 the authenticated `sys/generate-root-token` needs a token that already exists). So set `listener.unauthedGenerateRoot: true` for
 the short time it takes (`helm upgrade`, restart the pods, `bao write -f sys/generate-root/attempt`, then `bao write
-sys/generate-root/update key=<recovery part> nonce=<nonce>` with threshold parts, `bao operator generate-root -decode=...`), use the
-root token, revoke it, and set the value back to `false`. The recovery parts alone never give access without that switch.
+sys/generate-root/update key=<recovery part> nonce=<nonce>` with threshold parts), decode the answer yourself, use the
+root token, revoke it, and set the value back to `false`. The `bao operator generate-root` command does NOT work here, not even
+with `-decode`: it asks `sys/generate-root-token/...`, which the switch does not open and which answers `permission denied` without
+a token. Use the raw paths above (`bao write`), and decode the `encoded_token` of the last answer: base64-decode it (padding
+added if missing) and XOR it byte by byte with the `otp` of the first answer; the result is the root token. Hold the otp, the parts and the token in variables only; never print or store them. The recovery parts alone never give access without that switch.
 
 The three policies are written at init only. If a later chart version needs a new path for one of them, that version's
 changelog says so and gives the `bao policy write` command; the reconciler cannot rewrite its own policy by design.
