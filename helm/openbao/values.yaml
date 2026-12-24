@@ -57,8 +57,9 @@ podLabels: {}
 listener:
   # Break glass only. OpenBao disables the unauthenticated root token endpoints (sys/generate-root) by default, and with
   # auto-unseal the init Job revokes the only root token. To make a new root token with the recovery shares, set this
-  # true for the short time it takes (helm upgrade, restart), run `bao write sys/generate-root/attempt` and
-  # `sys/generate-root/update`, then set it back to false.
+  # true for the short time it takes (helm upgrade, restart), run `bao write -f sys/generate-root/attempt` and
+  # `bao write sys/generate-root/update ...` (not `bao operator generate-root`, which uses a path this switch does not open),
+  # decode the result as docs/design.md says, then set it back to false.
   unauthedGenerateRoot: false
 extraEnv: []                  # raw EnvVar list for the server container (HSM client config, proxies)
 extraVolumes: []              # raw Volume list (HSM client library, token files)
