@@ -1,7 +1,7 @@
 {{- if and .Values.alerts.enabled .Values.status.enabled (not (include "openbao.csrOnly" .)) }}
 {{- /* Reads the status Job's line. The state is a gate in the where: the two newest runs of this namespace within a day both
 say problem or unknown (one of each counts). A run is a 5 minute window, so a retried pod is not a second run. */ -}}
-{{- $where := printf "(SELECT countIf(s IN ('problem', 'unknown')) FROM (SELECT argMax(JSONExtractString(Body, 'status'), Timestamp) AS s FROM otel_logs WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND Timestamp >= now() - INTERVAL 86400 SECOND GROUP BY toStartOfFiveMinutes(Timestamp) ORDER BY toStartOfFiveMinutes(Timestamp) DESC LIMIT 2)) = 2" .Release.Namespace }}
+{{- $where := printf "(SELECT countIf(s IN ('problem', 'unknown')) FROM (SELECT argMax(JSONExtractString(Body, 'status'), Timestamp) AS s FROM otel_logs WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = '' AND Timestamp >= now() - INTERVAL 86400 SECOND GROUP BY toStartOfFiveMinutes(Timestamp) ORDER BY toStartOfFiveMinutes(Timestamp) DESC LIMIT 2)) = 2" .Release.Namespace }}
 apiVersion: observability.krateo.io/v1alpha1
 kind: Alert
 metadata:
@@ -16,10 +16,11 @@ spec:
   thresholdType: above
   interval: 15m
   description: "Two runs of the status job in a row, for about 10 minutes: a server of the key store is sealed or does not answer, or the job could not find out. A pod stays Ready while it is sealed."
+{{- if .Values.alerts.silentEnabled }}
 ---
 {{- /* The same line, the other way round: no news is not good news. The where is a gate on "a line came recently", so every
 row of the window counts while it holds and none does without one: below 1 fires, also when there never was a line. */ -}}
-{{- $fresh := printf "(SELECT count() FROM otel_logs WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND Timestamp >= now() - INTERVAL %d SECOND) > 0" .Release.Namespace (int .Values.alerts.silentAfterSeconds) }}
+{{- $fresh := printf "(SELECT count() FROM otel_logs WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = '' AND Timestamp >= now() - INTERVAL %d SECOND) > 0" .Release.Namespace (int .Values.alerts.silentAfterSeconds) }}
 apiVersion: observability.krateo.io/v1alpha1
 kind: Alert
 metadata:
@@ -34,4 +35,5 @@ spec:
   thresholdType: below
   interval: 15m
   description: {{ printf "No status line of the key store has arrived for %d seconds, or none ever: the status job does not run or its logs do not arrive, so nobody knows whether the store is sealed." (int .Values.alerts.silentAfterSeconds) | quote }}
+{{- end }}
 {{- end }}

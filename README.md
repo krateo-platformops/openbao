@@ -49,6 +49,10 @@ The status job also prints one JSON line at every run (`"msg":"openbao status"`,
 for no line in `alerts.silentAfterSeconds` (default 20 minutes). A single bad run raises nothing, and neither does a
 server that is bad in every other run: such flapping shows only in the lines.
 
+Both Alerts read the lines from the platform's log store. Where the container logs are not collected, set
+`alerts.silentEnabled: false`: the Alert for the missing line would fire permanently there, and the other one never
+could. After a new installation the Alert for the missing line opens nothing during the alert provider's warm-up time.
+
 ## The seal key (auto-unseal)
 
 **Keep the seal key for as long as the data exists or any backup made with it may still be restored. Do not delete or destroy
