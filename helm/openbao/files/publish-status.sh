@@ -45,4 +45,4 @@ kubectl create configmap "$CM_NAME" -n "$NS" --from-env-file=/out/status.env --d
   | kubectl label --local -f - app.kubernetes.io/name=openbao app.kubernetes.io/component=status -o yaml \
   | kubectl apply -f -
 # fail the Job (never the cluster: the servers are not touched) once the status is written
-if [ "$verdict" -ne 0 ]; then cat /out/kmip-verdict /out/pin-verdict 2>/dev/null >&2; exit 1; fi
+if [ "$verdict" -ne 0 ]; then cat /out/kmip-verdict /out/pin-verdict >&2 2>/dev/null; exit 1; fi
