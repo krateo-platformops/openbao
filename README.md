@@ -170,6 +170,9 @@ role is refused, the administration role too. Without recovery keys and without 
 before the fault into a new, empty store (`helm uninstall`, delete the volumes and the mark, install, restore; the snapshot
 needs the same seal key to be readable).
 
+**Before any restore**, compare the checksum of the snapshot file in the pod with the one you hold: a file piped in with
+`kubectl exec -i` can arrive cut short. The steps are in [docs/design.md](docs/design.md), "Backup".
+
 **If pods are killed during the very first initialisation** (a node restart or an eviction while installing), the result was measured
 by killing all pods at many points of the first start. Pod 0 never clears its own storage by itself: from the outside a complete store
 killed before its mark was written looks the same as an interrupted one, and a complete store must never be cleared. The

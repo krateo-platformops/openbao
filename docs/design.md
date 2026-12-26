@@ -421,6 +421,20 @@ from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_
 workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
 seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
 
+**Putting a snapshot file into a pod.** Copy it with `kubectl cp`, compare it on both sides, and only then restore, on the
+**active** pod (a standby answers `307 Temporary Redirect` and nothing is restored):
+
+```sh
+pod=$(kubectl get pod -n <ns> -l openbao-active=true -o name | sed 's#pod/##')
+kubectl cp -n <ns> -c openbao s.snap $pod:/tmp/s.snap
+sha256sum s.snap; kubectl exec -n <ns> $pod -c openbao -- sha256sum /tmp/s.snap   # the two must be equal
+kubectl exec -n <ns> $pod -c openbao -- env BAO_TOKEN=<token> bao operator raft snapshot restore -force /tmp/s.snap
+```
+
+Do not pipe the file in with `kubectl exec -i ... -- sh -c 'cat > /tmp/s.snap' < s.snap`: with kubectl 1.37 this was seen to
+cut the file short and still exit 0 (3 of 30 copies of a 115 KiB file, 30 of 30 of a 3 MB file). The restore of such a file fails with
+`failed to read snapshot file ... unexpected EOF`.
+
 Restoring a snapshot into a release that uses another key works only while the source's key is still readable by the new
 release's client, so back the seal key up too.
 
