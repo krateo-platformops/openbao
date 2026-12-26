@@ -1,0 +1,5 @@
+{{- if ne .Values.unseal.mode "shamir" }}
+KEEP THE SEAL KEY as long as the data or any backup of it is kept. Without it the store does not open again, neither after
+a restart nor after a restore, and there is no way round that: destroying the key destroys the data for good.
+A snapshot restore can report success although the store stays sealed: check that it is open (README, "The seal key").
+{{- end }}

@@ -35,6 +35,16 @@ and give one base64 PGP public key per init share (`init.pgpPublicKeys`). See [e
 gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 ```
 
+## The seal key (auto-unseal)
+
+**The seal key must exist as long as the data or any backup of it is kept.** Without it the store does not open again,
+neither after a restart nor after a restore. There is no way round that: destroying the key destroys the data for good. The
+release's client must also keep the right to use it. This holds too for a snapshot restored into a release that uses another
+key (docs/design.md, "Backup").
+
+**A restore reports success although the store may then stay sealed.** End every restore with the check in docs/design.md,
+not with the exit code of the restore command.
+
 ## Values at a glance
 
 | Block | Purpose |

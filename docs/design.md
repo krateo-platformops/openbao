@@ -435,6 +435,17 @@ unset BAO_TOKEN
 kubectl exec -n <ns> $pod -c openbao -- rm /tmp/s.snap
 ```
 
+**The restore is not done until the store is open.** The restore command exits 0 also when the store then stays sealed, so
+wait and require every pod to be open. This ends with an error if one is not:
+
+```sh
+sleep 60
+( for i in 0 1 2; do kubectl exec -n <ns> <release>-$i -c openbao -- bao status >/dev/null ||
+    { echo "<release>-$i is not open: the restore did NOT succeed" >&2; exit 1; }; done )
+```
+
+Then read a value you know, with a token that may read it.
+
 Do not pipe the file in with `kubectl exec -i ... -- sh -c 'cat > /tmp/s.snap' < s.snap`: with kubectl 1.37 this was seen to
 cut the file short and still exit 0 (3 of 30 copies of a 115 KiB file, 30 of 30 of a 3 MB file). The restore of such a file fails with
 `failed to read snapshot file ... unexpected EOF`.
