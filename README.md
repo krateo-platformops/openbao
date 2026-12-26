@@ -35,6 +35,34 @@ and give one base64 PGP public key per init share (`init.pgpPublicKeys`). See [e
 gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 ```
 
+## Ready does not mean unsealed
+
+A server pod stays Ready while it is sealed. What shows the state:
+
+```sh
+kubectl exec -n <ns> <release>-0 -c openbao -- bao status | grep '^Sealed'        # one pod
+kubectl get cm openbao-status -n <ns> -o jsonpath='{.data}'                       # all pods, at most 5 minutes old
+```
+
+The status job also prints one JSON line at every run (`"msg":"openbao status"`, `status` `ok`, `problem` or `unknown`);
+`alerts.enabled` adds two Alerts on it: one when two runs in a row (about 10 minutes) say `problem` or `unknown`, one
+for no line in `alerts.silentAfterSeconds` (default 20 minutes). A single bad run raises nothing, and neither does a
+server that is bad in every other run: such flapping shows only in the lines.
+
+The first Alert clears at the first line that says `ok` again. The rows the Alert itself shows are not the cause; the
+last status lines are, in the platform's log store:
+
+```sql
+SELECT Timestamp, Body FROM otel_logs
+WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '<ns>'
+  AND ResourceAttributes['telemetry.source'] = '' AND Timestamp >= now() - INTERVAL 1 DAY
+ORDER BY Timestamp DESC LIMIT 12
+```
+
+Both Alerts read the lines from that log store. Where the container logs are not collected, leave `alerts.enabled`
+off, which switches off both: the Alert for the missing line would fire permanently and the other one never could.
+Nothing watches the key store there then. After a new installation the Alert for the missing line opens nothing during the alert provider's warm-up time.
+
 ## The seal key (auto-unseal)
 
 **Keep the seal key for as long as the data exists or any backup made with it may still be restored. Do not delete or destroy

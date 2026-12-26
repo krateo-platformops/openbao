@@ -4,6 +4,7 @@
 
 ### Added
 
+- One JSON line at every run of the status job (sealed and unreachable servers, or `unknown` when the job could not ask), and `alerts.enabled` (default off) for two Alerts on it: a bad state, and no line at all for `alerts.silentAfterSeconds`. The job no longer counts its own inability to ask as an unreachable server.
 - `selfInit` (default off): the store initialises itself at the first start, with no recovery keys and no root token (needs auto-unseal). One administration role, an optional second sign-in with a pinned cluster key, a mark that protects an initialised store whose volumes are lost, and an install check that fails when the initialisation did not complete. Existing stores are not changed by switching it on.
 
 ### Fixed

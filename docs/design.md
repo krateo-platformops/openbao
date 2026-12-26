@@ -342,8 +342,8 @@ The CronJob `<release>-status` (every 5 minutes by default) writes the ConfigMap
 | Key | Meaning |
 | --- | --- |
 | `unsealMode` | the chosen mode |
-| `sealed` | `true` if any pod is sealed or unreachable |
-| `sealedPods`, `unreachablePods` | counts |
+| `sealed` | `true` if any pod is sealed or unreachable; `unknown` if the job could not ask |
+| `sealedPods`, `unreachablePods` | counts; `unknown` if the job could not ask |
 | `raftPeers` | members of the raft configuration (needs the `status` role; `unknown` before bootstrap) |
 | `transitKeys` | comma-separated key names |
 | `kmipClientCertNotAfter`, `kmipClientCertDaysLeft` | mode `kmip` only: when the client certificate expires and whole days left (`-1` expired, `unknown` unreadable), read from the certificate file only |

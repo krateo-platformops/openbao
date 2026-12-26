@@ -1,0 +1,39 @@
+suite: alert on the status line
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/alerts.yaml]
+values: [../ci/values-kmip.yaml]
+tests:
+  - it: off by default
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: reads the status line of its own namespace
+    set: {alerts.enabled: true}
+    documentIndex: 0
+    asserts:
+      - isKind: {of: Alert}
+      - matchRegex: {path: spec.where, pattern: "JSONExtractString\\(Body, 'msg'\\) = 'openbao status'"}
+      - matchRegex: {path: spec.where, pattern: "'krateo-system'"}
+      - matchRegex: {path: spec.where, pattern: "'telemetry.source'\\] = ''"}
+      - matchRegex: {path: spec.where, pattern: "hasAllTokens\\(lower\\(Body\\), "}
+      - matchRegex: {path: spec.description, pattern: "at least one server"}
+      - matchRegex: {path: spec.where, pattern: "IN \\('problem', 'unknown'\\)"}
+      - matchRegex: {path: spec.where, pattern: "LIMIT 2\\)\\) = 2$"}
+      - matchRegex: {path: spec.description, pattern: "for about 10 minutes"}
+      - equal: {path: spec.thresholdType, value: above}
+  - it: fires when the line stops coming or never came
+    set: {alerts.enabled: true, alerts.silentAfterSeconds: 1800}
+    documentIndex: 1
+    asserts:
+      - isKind: {of: Alert}
+      - matchRegex: {path: spec.where, pattern: "'krateo-system' AND ResourceAttributes\\['telemetry.source'\\] = '' AND Timestamp >= now\\(\\) - INTERVAL 1800 SECOND\\) > 0"}
+      - equal: {path: spec.thresholdType, value: below}
+      - matchRegex: {path: spec.description, pattern: "1800 seconds, or none ever"}
+  - it: the missing line Alert has a switch of its own
+    set: {alerts.enabled: true, alerts.silentEnabled: false}
+    asserts:
+      - hasDocuments: {count: 1}
+      - matchRegex: {path: spec.where, pattern: "IN \\('problem', 'unknown'\\)"}
+  - it: without the status job there is no line to read
+    set: {alerts.enabled: true, status.enabled: false}
+    asserts:
+      - hasDocuments: {count: 0}

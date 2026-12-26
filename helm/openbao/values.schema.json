@@ -1136,6 +1136,7 @@
         }
       }
     },
+    "alerts": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "silentEnabled": {"type": "boolean"}, "silentAfterSeconds": {"type": "integer", "minimum": 1200}}},
     "status": {
       "type": "object",
       "additionalProperties": false,

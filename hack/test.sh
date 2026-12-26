@@ -43,6 +43,9 @@ helm unittest "$c" </dev/null
 echo "== KMIP certificate request scripts"
 sh "$here/hack/test-csr.sh"
 
+echo "== status line in every state"
+sh "$here/hack/test-status.sh"
+
 echo "== KMIP client certificate expiry check"
 sh "$here/hack/test-certcheck.sh"
 
