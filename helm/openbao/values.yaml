@@ -271,6 +271,12 @@ status:
   schedule: "*/5 * * * *"
   configMapName: openbao-status
 
+# An Alert on the status Job's log line (JSON, msg "openbao status"): a server pod sealed or unreachable, or a state the
+# Job could not find out. Needs the Alert CRD of krateo-observability (observability.krateo.io) and the pod logs in its log
+# store. Off by default.
+alerts:
+  enabled: false
+
 # helm test: sign + verify through a probe key with a probe consumer, plus a refused outsider.
 conformanceProbe:
   enabled: true

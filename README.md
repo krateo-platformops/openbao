@@ -35,6 +35,18 @@ and give one base64 PGP public key per init share (`init.pgpPublicKeys`). See [e
 gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 ```
 
+## Ready does not mean unsealed
+
+A server pod stays Ready while it is sealed. What shows the state:
+
+```sh
+kubectl exec -n <ns> <release>-0 -c openbao -- bao status | grep '^Sealed'        # one pod
+kubectl get cm openbao-status -n <ns> -o jsonpath='{.data}'                       # all pods, at most 5 minutes old
+```
+
+The status job also prints one JSON line at every run (`"msg":"openbao status"`, `status` `ok`, `problem` or `unknown`);
+`alerts.enabled` adds an Alert on it.
+
 ## The seal key (auto-unseal)
 
 **Keep the seal key for as long as the data exists or any backup made with it may still be restored. Do not delete or destroy

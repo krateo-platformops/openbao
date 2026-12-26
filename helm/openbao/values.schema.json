@@ -1136,6 +1136,7 @@
         }
       }
     },
+    "alerts": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}}},
     "status": {
       "type": "object",
       "additionalProperties": false,

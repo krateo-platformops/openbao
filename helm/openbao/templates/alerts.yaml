@@ -1,0 +1,19 @@
+{{- if and .Values.alerts.enabled .Values.status.enabled (not (include "openbao.csrOnly" .)) }}
+{{- /* Reads the status Job's line. The state is a gate in the where: the newest line of this namespace within a day; it
+holds until a newer line says ok. */ -}}
+{{- $where := printf "(SELECT argMax(JSONExtractString(Body, 'status'), Timestamp) FROM otel_logs WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND Timestamp >= now() - INTERVAL 86400 SECOND) IN ('problem', 'unknown')" .Release.Namespace }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "openbao.fullname" . }}-sealed
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  displayName: "Key store sealed or unreachable"
+  severity: Critical
+  where: {{ $where | quote }}
+  threshold: 1
+  thresholdType: above
+  interval: 15m
+  description: "A server of the key store is sealed or does not answer, or the status job could not find out. A pod stays Ready while it is sealed."
+{{- end }}
