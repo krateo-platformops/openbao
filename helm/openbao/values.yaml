@@ -189,6 +189,35 @@ init:
   pgpPublicKeys: []
   waitTimeoutSeconds: 600
 
+# Self-initialisation (off by default). The server initialises itself at its first start from an `initialize` stanza in its
+# configuration: no `bao operator init`, so no recovery keys exist and no root token is ever handed out. It creates the
+# Kubernetes auth method, the transit mount, the chart's own policies and roles and ONE administration role, bound to ONE
+# ServiceAccount that no workload of this chart uses. Needs an auto-unseal mode (not shamir) and `init.enabled: false`;
+# both are checked at render. Whoever may use that ServiceAccount's token (cluster administrators) can administer the store.
+# Recovery keys can still be created later through sys/rotate/recovery by the administration role.
+selfInit:
+  enabled: false
+  admin:
+    serviceAccount: ""        # empty: <fullname>-admin (created by the chart: no token mount, no RBAC)
+    tokenTtl: 10m
+    tokenMaxTtl: 30m
+    # A second, independent sign-in for the administration role: auth/jwt with the cluster's ServiceAccount signing PUBLIC keys
+    # pinned in the store. It does not depend on the store's Kubernetes sign-in configuration, so a broken
+    # auth/kubernetes/config leaves one way in. Off by default. Anyone who can create a token for the administration
+    # ServiceAccount with the audience below can use it: the same people as the kubernetes sign-in. The pinned keys must be
+    # updated when the cluster changes its signing key; the status ConfigMap (adminSignInKeyPinned) says when they differ.
+    jwt:
+      enabled: false
+      audience: ""        # empty: <fullname>-admin-bootstrap
+      publicKeys: []      # PEM public keys of the cluster's ServiceAccount token signer (see docs)
+  # Audit device to standard output (declared in the stanza), so that the platform's log collector takes it out of the cluster.
+  audit: {stdout: true}
+  # One repair role per exact KV path: read the record and its versions, write it with the version check, undelete.
+  # Created UNBOUND (no ServiceAccount can use it). An operator binds it for the repair with the administration role and
+  # unbinds it afterwards (see docs/design.md).
+  repairRoles: []
+  # - {name: head, kvPath: audit-worm/head}
+
 transit:
   # true: the reconciler sets disable_upsert on the transit mount (transit/config/keys) and reads it back. OpenBao's
   # encrypt creates a missing key when the token may `create` on the path; with upsert disabled a deleted key stays

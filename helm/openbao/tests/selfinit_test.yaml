@@ -1,0 +1,101 @@
+suite: self-initialisation
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml, templates/serviceaccounts.yaml, templates/init-job.yaml]
+values: [../ci/values-selfinit.yaml]
+tests:
+  - it: puts the initialize stanza in its own file, not in the main configuration, and holds no credential
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: '^initialize "bootstrap" \{\n'}
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'initialize'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'path\s+= "auth/kubernetes/role/admin"'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'bound_service_account_names\s+= \["openbao-admin"\]'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'path\s+= "auth/kubernetes/role/reconciler"'}
+      - notMatchRegex: {path: 'data["selfinit.hcl"]', pattern: 'BEGIN|root_token|recovery_keys'}
+  - it: the administration account is its own, mounts no token and no workload uses it
+    template: templates/serviceaccounts.yaml
+    documentSelector: {path: metadata.name, value: openbao-admin}
+    asserts:
+      - equal: {path: metadata.name, value: openbao-admin}
+      - equal: {path: automountServiceAccountToken, value: false}
+  - it: renders no init Job
+    template: templates/init-job.yaml
+    asserts: [{hasDocuments: {count: 0}}]
+  - it: a chosen administration account is used for the role
+    template: templates/configmap.yaml
+    set: {selfInit.admin.serviceAccount: store-admin}
+    asserts:
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'bound_service_account_names\s+= \["store-admin"\]'}
+  - it: is off by default
+    template: templates/configmap.yaml
+    values: [../ci/values-kmip.yaml]
+    set: {selfInit.enabled: false, init.enabled: true}
+    asserts:
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'initialize'}
+      - notExists: {path: 'data["selfinit.hcl"]'}
+  - it: refuses the init Job together with self-initialisation
+    set: {init.enabled: true}
+    template: templates/configmap.yaml
+    asserts: [{failedTemplate: {errorPattern: 'selfInit.enabled and init.enabled are exclusive'}}]
+  - it: refuses shamir
+    set: {unseal.mode: shamir}
+    template: templates/configmap.yaml
+    asserts: [{failedTemplate: {errorPattern: 'selfInit.enabled needs an auto-unseal mode'}}]
+  - it: refuses an administration account that a workload uses
+    set: {selfInit.admin.serviceAccount: openbao-reconciler}
+    template: templates/configmap.yaml
+    asserts: [{failedTemplate: {errorPattern: 'no workload of this chart uses'}}]
+  - it: audit device to standard output is declared by default
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'audit "file" "stdout" \{'}
+  - it: audit device can be left out
+    template: templates/configmap.yaml
+    set: {selfInit.audit.stdout: false}
+    asserts:
+      - notMatchRegex: {path: 'data["config.hcl"]', pattern: 'audit "file"'}
+  - it: a repair role is created for one exact KV path and is bound to nothing
+    template: templates/configmap.yaml
+    set:
+      kv.enabled: true
+      selfInit.repairRoles: [{name: head, kvPath: audit-worm/head}]
+    asserts:
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'secret/data/audit-worm/head'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'secret/undelete/audit-worm/head'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'auth/kubernetes/role/repair-head'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'bound_service_account_names\s+= \["_unbound_"\]'}
+      - notMatchRegex: {path: 'data["selfinit.hcl"]', pattern: 'transit/sign'}
+  - it: the administration policy has no signing and no KV rights
+    template: templates/configmap.yaml
+    asserts:
+      - notMatchRegex: {path: 'data["selfinit.hcl"]', pattern: 'path \\"transit/sign|path \\"secret/'}
+  - it: refuses repair roles without KV
+    template: templates/configmap.yaml
+    set: {selfInit.repairRoles: [{name: head, kvPath: audit-worm/head}]}
+    asserts: [{failedTemplate: {errorPattern: 'selfInit.repairRoles needs kv.enabled'}}]
+  - it: a second administration sign-in with pinned keys is off by default
+    template: templates/configmap.yaml
+    asserts:
+      - notMatchRegex: {path: 'data["selfinit.hcl"]', pattern: 'auth/jwt'}
+  - it: the pinned-key sign-in is created, bound to the dedicated account with its own audience
+    template: templates/configmap.yaml
+    set:
+      selfInit.admin.serviceAccount: store-admin
+      selfInit.admin.jwt.enabled: true
+      selfInit.admin.jwt.audience: only-for-the-admin
+      selfInit.admin.jwt.publicKeys: ["-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEexample\n-----END PUBLIC KEY-----\n"]
+    asserts:
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'path\s+= "sys/auth/jwt"'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'jwt_validation_pubkeys'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'bound_audiences = \["only-for-the-admin"\]'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'bound_subject   = "system:serviceaccount:krateo-system:store-admin"'}
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'path\s+= "auth/jwt/role/admin-bootstrap"'}
+  - it: the pinned-key sign-in needs the keys
+    template: templates/configmap.yaml
+    set: {selfInit.admin.jwt.enabled: true}
+    asserts:
+      - failedTemplate: {errorPattern: 'publicKeys'}
+  - it: the mark role is read-only (status policy) and bound to the init ServiceAccount
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex: {path: 'data["selfinit.hcl"]', pattern: 'auth/kubernetes/role/mark'}

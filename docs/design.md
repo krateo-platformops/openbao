@@ -254,6 +254,36 @@ Until step 3 is done the reconcile Jobs report that the cluster is sealed or not
 so a Shamir install is never reported failed because a human has not acted yet. After every node restart the cluster is
 sealed again until the shares are re-entered.
 
+## Self-initialisation
+
+`selfInit.enabled` is the alternative to the init Job above. OpenBao's own `initialize` stanza runs once at the first start of an
+auto-unsealed store, with a root token that is never returned and is revoked afterwards. No recovery keys exist and nobody holds
+a root token. The audit device is configured in the server config file (`audit "file" "stdout"`), not as an `initialize`
+request: as a request it makes the first unseal fail.
+
+Pod 0 alone carries the stanza (a separate config file chosen by the server command): with a parallel pod start each pod
+otherwise initialised its own store. Pod 0 reads the peers' `bao status` first. It initialises only if every peer answered "not
+initialised"; no answer is a reason to wait, never a decision. A lasting mark (a ConfigMap written after the first success,
+mounted optionally) turns "own volume empty and no peer holds a store" into a refusal, because that state is the loss of the
+store, not a first install. The design takes the refusal over a silent second store: a second store would have a new signing
+key and would make the first one's records unverifiable with the new key.
+
+Kills during the first initialisation were measured. Whether a store that finds its own raft state, without a mark, was ever
+initialised cannot decide whether it may be cleared: a store can be initialised and still incomplete (the stanza stopped part
+way), and a complete one killed before its mark looks like a half-made one to every outside observer. So nothing is cleared
+automatically. The last request of the stanza creates the role `mark`; the post-install Job signs in with it, which proves the stanza
+ran to the end, and only then writes the mark and waits for the peers to become voters. An interrupted store is reported at
+install time, in words, and its repair is documented in the README. The advice to delete volumes is given only for a store with no
+mark and no output of a manual initialisation; an upgrade retried after a failed install stays red for an interrupted store.
+
+The administration role is the only standing way to act on the store. Its policy cannot sign and has no KV path, yet it can write
+policies and bind roles, so in principle it can grant itself rights; the protection is the audit log and the access to its
+ServiceAccount, which equals cluster administration. The trade-off against holders of recovery parts: no secret has to be kept
+by people, and a broken Kubernetes sign-in is the case that needs a second door. With `selfInit.admin.jwt` the administration role also signs in with a
+ServiceAccount token for its own audience, verified against the cluster's signing public key pinned in the store, independent of
+`auth/kubernetes/config`. Without it the way out is a snapshot restore. Pinning means the key must be updated when the cluster changes its
+signing key; the status ConfigMap says when they differ.
+
 ## Declarative keys and consumers
 
 `transit.keys[]`: `{name, type, exportable: false, rotationPeriod}`. `ed25519` signs and verifies, `aes256-gcm96`

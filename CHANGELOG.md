@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `selfInit` (default off): the store initialises itself at the first start, with no recovery keys and no root token (needs auto-unseal). One administration role, an optional second sign-in with a pinned cluster key, a mark that protects an initialised store whose volumes are lost, and an install check that fails when the initialisation did not complete. Existing stores are not changed by switching it on.
+
 ### Fixed
 
 - Docs and values comment for `listener.unauthedGenerateRoot`: `bao operator generate-root` (also with `-decode`) does not work, because it uses `sys/generate-root-token/...`, which the switch does not open. The documented steps now use `bao write` on `sys/generate-root/attempt` and `/update` and decode the token by hand (XOR with the otp).

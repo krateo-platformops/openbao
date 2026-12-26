@@ -208,6 +208,13 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- define "openbao.validate" -}}
 {{- $mode := .Values.unseal.mode -}}
 {{- if not .Values.tls.certManager.issuerRef.name -}}{{ fail "tls.certManager.issuerRef.name is required: the API is always served over TLS from a cert-manager issuer" }}{{- end -}}
+{{- if .Values.selfInit.enabled -}}
+{{- if eq $mode "shamir" -}}{{ fail "selfInit.enabled needs an auto-unseal mode: with shamir a sealed store cannot open itself and no recovery keys exist (set unseal.mode)" }}{{- end -}}
+{{- if and .Values.selfInit.repairRoles (not .Values.kv.enabled) -}}{{ fail "selfInit.repairRoles needs kv.enabled: a repair role is for a KV path" }}{{- end -}}
+{{- if and .Values.selfInit.admin.jwt.enabled (not .Values.selfInit.admin.jwt.publicKeys) -}}{{ fail "selfInit.admin.jwt.enabled needs selfInit.admin.jwt.publicKeys: the cluster's ServiceAccount signing public keys" }}{{- end -}}
+{{- if .Values.init.enabled -}}{{ fail "selfInit.enabled and init.enabled are exclusive: the server initialises itself, so the init Job must be off (init.enabled=false)" }}{{- end -}}
+{{- if and .Values.selfInit.admin.serviceAccount (has .Values.selfInit.admin.serviceAccount (list (include "openbao.fullname" .) (include "openbao.sa" (list . "init")) (include "openbao.sa" (list . "reconciler")) (include "openbao.sa" (list . "status")) (include "openbao.sa" (list . "snapshot")))) -}}{{ fail "selfInit.admin.serviceAccount must be a ServiceAccount no workload of this chart uses" }}{{- end -}}
+{{- end -}}
 {{- if .Values.init.enabled -}}
 {{- if ne (len .Values.init.pgpPublicKeys) (int .Values.init.shares) -}}{{ fail (printf "init.pgpPublicKeys: %d key(s) given for init.shares=%d; every share is PGP encrypted to its own key and the chart never stores a plaintext share" (len .Values.init.pgpPublicKeys) (int .Values.init.shares)) }}{{- end -}}
 {{- if gt (int .Values.init.threshold) (int .Values.init.shares) -}}{{ fail "init.threshold must not exceed init.shares" }}{{- end -}}
@@ -342,4 +349,7 @@ The egress rule towards the Kubernetes API. There is no default that opens anyth
 {{- else -}}
 {{ fail (printf "networkPolicy.egress.apiServer.mode %q is not valid: use address or port" $a.mode) }}
 {{- end -}}
+{{- end -}}
+{{- define "openbao.adminJwtAudience" -}}
+{{- .Values.selfInit.admin.jwt.audience | default (printf "%s-admin-bootstrap" (include "openbao.fullname" .)) -}}
 {{- end -}}
