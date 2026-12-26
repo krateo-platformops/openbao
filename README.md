@@ -121,6 +121,8 @@ without auto-unseal.
   a new, empty store on purpose, delete that ConfigMap first. `helm uninstall` keeps the mark (and the volumes); a reinstall
   with the volumes kept finds the same store.
 * **A store initialised by hand is left alone** when the value is switched on: the stanza never runs on an initialised store.
+  The mark Job cannot tell such a store from a half-made one, so confirm it before (or after the first, refused) upgrade:
+  `kubectl create configmap <release>-initialised -n <ns> --from-literal=initialised-by=hand`
 
 **Limit.** Whoever may create pods in the key store's namespace, or tokens for the administration ServiceAccount, administers
 the key store; in effect every cluster administrator. The administration role can write policies and bind roles, so it can give
@@ -186,10 +188,9 @@ outcomes:
   |---|---|---|
   | No mark, no `<release>-init-output` | the initialisation was interrupted | First install: nothing can have been stored. Remove the release, delete its volumes and install again |
   | The mark `<release>-initialised` | this store was complete before | Do **not** delete the volumes. Restore a snapshot or repair the sign-in |
-  | No mark, `<release>-init-output` | this store was initialised by hand | Do **not** delete the volumes. An upgrade leaves it alone; record it with the mark (below) |
+  | No mark, `<release>-init-output` | it cannot tell whether this is still the store initialised by hand | If it is, confirm it with the mark (below) and upgrade again. If it is a new store, remove the release, delete its volumes and install again |
 
-  A store you initialised by hand without this chart's init Job has no `<release>-init-output`. Record it before you switch
-  `selfInit` on, and it is never judged: `kubectl create configmap <release>-initialised -n <ns> --from-literal=initialised-by=hand`
+  Confirm a store you initialised by hand before you switch `selfInit` on, and it is never judged: `kubectl create configmap <release>-initialised -n <ns> --from-literal=initialised-by=hand`
 * **A peer was killed while joining**: it stays at "cluster already has state" and does not open; the store itself is fine. Delete that
   peer's volume and the pod, then run `helm upgrade` so that the mark Job runs.
 

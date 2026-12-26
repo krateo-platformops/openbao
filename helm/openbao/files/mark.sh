@@ -27,8 +27,10 @@ not_complete() {
     echo "mark: the sign-in role of the self-initialisation does not work, but ConfigMap $MARK_CM says this store was complete before."
     echo "mark: Do not delete its volumes. Restore it from a snapshot or repair the sign-in."
   elif [ -n "$manual" ]; then
-    echo "mark: ConfigMap $INIT_OUTPUT_CM says this store was initialised by hand: it has no sign-in role of the self-initialisation."
-    echo "mark: Do not delete its volumes. To record it, create ConfigMap $MARK_CM with initialised-by=hand."
+    echo "mark: ConfigMap $INIT_OUTPUT_CM shows that this release was once initialised by hand, but this Job cannot tell whether the store is still that one."
+    echo "mark: Do not delete any volume before you know. If it is the store you initialised by hand, confirm it and upgrade again:"
+    echo "mark:   kubectl create configmap $MARK_CM -n $NS --from-literal=initialised-by=hand"
+    echo "mark: If it is a new store installed with selfInit on, the initialisation was interrupted: remove the release, delete its volumes and install again."
   else
     echo "mark: the store is initialised but the sign-in role of the last initialize request does not work: the initialisation was interrupted."
     if [ "$MODE" = install ]; then
@@ -46,11 +48,8 @@ until [ -n "$tok" ]; do
     | curl -fsS --cacert "$CA" -X PUT -d @- "$ADDR/v1/auth/kubernetes/login" 2>/dev/null | jq -r '.auth.client_token // empty' 2>/dev/null || true)
   [ -n "$tok" ] && break
   tries=$((tries+1))
-  # an upgrade of a release that was initialised by hand (selfInit switched on later) keeps the output of that initialisation
-  if [ "$MODE" = upgrade ] && [ -z "$mark" ] && [ -n "$manual" ] && [ "$tries" -ge 12 ]; then
-    echo "mark: this is an upgrade of a store that was initialised by hand (ConfigMap $INIT_OUTPUT_CM). Leaving it untouched; no mark written."
-    exit 0
-  fi
+  # a store initialised by hand (selfInit switched on later) never gets the role: say so without waiting the full time
+  if [ "$MODE" = upgrade ] && [ -z "$mark" ] && [ -n "$manual" ] && [ "$tries" -ge 12 ]; then not_complete; exit 1; fi
   if [ "$(date +%s)" -ge "$end" ]; then not_complete; exit 1; fi
   echo "mark: waiting for the initialize stanza to finish"; sleep 5
 done
