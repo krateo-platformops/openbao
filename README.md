@@ -37,13 +37,21 @@ gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 
 ## The seal key (auto-unseal)
 
-**The seal key must exist as long as the data or any backup of it is kept.** Without it the store does not open again,
-neither after a restart nor after a restore. There is no way round that: destroying the key destroys the data for good. The
-release's client must also keep the right to use it. This holds too for a snapshot restored into a release that uses another
-key (docs/design.md, "Backup").
+**Keep the seal key for as long as the data exists or any backup made with it may still be restored. Do not delete or destroy
+it earlier: that makes the data and those backups worthless.** Without the key the store does not open again, neither after a
+restart nor after a restore, and there is no way round that. The release's client must also keep the right to use it.
+A snapshot restored into a release that uses another key still needs the key of the release it came from
+(docs/design.md, "Backup").
 
-**A restore reports success although the store may then stay sealed.** End every restore with the check in docs/design.md,
-not with the exit code of the restore command.
+**The restore command ends without an error also when the store then stays sealed.** After a restore wait a minute and look
+at every pod:
+
+```sh
+for i in 0 1 2; do echo "<release>-$i $(kubectl exec -n <ns> <release>-$i -c openbao -- bao status | grep '^Sealed')"; done
+```
+
+`Sealed  false` on all three means open; `Sealed  true` means the restore did not succeed. The check that ends with an error
+is in docs/design.md, "Backup".
 
 ## Values at a glance
 
