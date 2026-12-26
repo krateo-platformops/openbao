@@ -9,10 +9,14 @@ tests:
       - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'POD_NAME##\*-\}" = "0"'}
       - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'https://openbao-1\.openbao-internal\.krateo-system\.svc:8200 https://openbao-2'}
       - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'no answer yet from'}
-      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: '/openbao/mark/initialised-at'}
+      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'elif \[ -n "\$\(ls /openbao/mark 2>/dev/null\)" \]; then'}
       - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'initialised before, but its storage is empty\. Restore it from a snapshot'}
       - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'extra="-config=/openbao/config/selfinit\.hcl"'}
       - equal: {path: 'spec.template.spec.containers[0].command', value: [sh, -c]}
+  - it: the mark counts whichever key it carries (written by the Job, or confirmed by an operator)
+    template: templates/statefulset.yaml
+    asserts:
+      - notMatchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: '-f /openbao/mark/'}
   - it: pod 0 never clears its own storage
     template: templates/statefulset.yaml
     asserts:

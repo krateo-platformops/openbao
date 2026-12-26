@@ -95,7 +95,7 @@ spec:
                 done
                 if [ -n "$held" ]; then
                   echo "self-initialisation: a peer already holds the store ($held ): joining it, not initialising"
-                elif [ -f /openbao/mark/initialised-at ]; then
+                elif [ -n "$(ls /openbao/mark 2>/dev/null)" ]; then  # the mark exists, whichever key it carries
                   if [ ! -f /openbao/data/vault.db ]; then
                     echo "This key store was initialised before, but its storage is empty. Restore it from a snapshot. To start a new, empty store on purpose, delete the ConfigMap {{ include "openbao.initMark" . }} first." >&2
                     exit 1

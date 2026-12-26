@@ -214,7 +214,7 @@ selfInit:
   audit: {stdout: true}
   # One repair role per exact KV path: read the record and its versions, write it with the version check, undelete.
   # Created UNBOUND (no ServiceAccount can use it). An operator binds it for the repair with the administration role and
-  # unbinds it afterwards (see docs/design.md).
+  # unbinds it afterwards (commands: README, "Self-initialisation").
   repairRoles: []
   # - {name: head, kvPath: audit-worm/head}
 

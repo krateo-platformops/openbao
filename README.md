@@ -140,7 +140,7 @@ is refused.
 
 ```sh
 kubectl create token <release>-admin -n <ns> --audience <release>-admin-bootstrap --duration 10m \
-  | xargs -I{} bao write auth/jwt/login role=admin-bootstrap jwt={}
+  | bao write auth/jwt/login role=admin-bootstrap jwt=-      # read from standard input: not in the process list
 ```
 
 * **Who can use it**: whoever can create a token for the administration ServiceAccount, the same people as for the Kubernetes
@@ -201,8 +201,8 @@ A stuck peer and a half-made store can look alike (a pod at "cluster already has
 apart; it prints the policies of the role, never a token:
 
 ```sh
-kubectl exec -n <ns> <release>-0 -c openbao -- bao write -field=token_policies auth/kubernetes/login role=mark \
-  jwt="$(kubectl create token <release>-init -n <ns>)"
+kubectl create token <release>-init -n <ns> \
+  | kubectl exec -i -n <ns> <release>-0 -c openbao -- bao write -field=token_policies auth/kubernetes/login role=mark jwt=-
 ```
 
 It answers: the store is complete, only the stuck peer needs the repair. It is refused: the initialisation was interrupted
