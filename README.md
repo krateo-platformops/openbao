@@ -45,8 +45,9 @@ kubectl get cm openbao-status -n <ns> -o jsonpath='{.data}'                     
 ```
 
 The status job also prints one JSON line at every run (`"msg":"openbao status"`, `status` `ok`, `problem` or `unknown`);
-`alerts.enabled` adds two Alerts on it: one for a newest line that says `problem` or `unknown`, one for no line in
-`alerts.silentAfterSeconds` (default 20 minutes).
+`alerts.enabled` adds two Alerts on it: one when two runs in a row (about 10 minutes) say `problem` or `unknown`, one
+for no line in `alerts.silentAfterSeconds` (default 20 minutes). A single bad run raises nothing, and neither does a
+server that is bad in every other run: such flapping shows only in the lines.
 
 ## The seal key (auto-unseal)
 
