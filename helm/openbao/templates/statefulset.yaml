@@ -69,8 +69,47 @@ spec:
         - name: openbao
           image: {{ include "openbao.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.selfInit.enabled }}
+          # Only pod 0 may initialise, and only when it is certain that no store exists anywhere:
+          #  - every peer must ANSWER and say "not initialised"; no answer means wait (a peer that does not answer yet may hold
+          #    the store), never initialise. A peer that holds a store means: join it.
+          #  - a mark (ConfigMap written once after the first success) together with an empty own volume and no initialised
+          #    peer means the data is gone: refuse, do not start a second store.
+          command: [sh, -c]
+          args:
+            - |
+              extra=""
+              if [ "${POD_NAME##*-}" = "0" ]; then
+                peers="{{ range $i := untilStep 1 (int .Values.replicas) 1 }}{{ if $i }} {{ end }}{{ include "openbao.podAddr" (list $ $i) }}{{ end }}"
+                while :; do
+                  missing=""; held=""
+                  for peer in $peers; do
+                    out=$(bao status -address="$peer" -ca-cert=/openbao/tls/ca.crt -format=json 2>/dev/null || true)
+                    if printf '%s' "$out" | grep -q '"initialized": *true'; then held="$held $peer"
+                    elif printf '%s' "$out" | grep -q '"initialized": *false'; then :
+                    else missing="$missing $peer"; fi
+                  done
+                  [ -z "$missing" ] && break
+                  echo "self-initialisation: waiting, no answer yet from:$missing (not initialising while a peer may hold the store)"
+                  sleep 5
+                done
+                if [ -n "$held" ]; then
+                  echo "self-initialisation: a peer already holds the store ($held ): joining it, not initialising"
+                elif [ -n "$(ls /openbao/mark 2>/dev/null)" ]; then  # the mark exists, whichever key it carries
+                  if [ ! -f /openbao/data/vault.db ]; then
+                    echo "This key store was initialised before, but its storage is empty. Restore it from a snapshot. To start a new, empty store on purpose, delete the ConfigMap {{ include "openbao.initMark" . }} first." >&2
+                    exit 1
+                  fi
+                  echo "self-initialisation: the store was initialised before: starting without the initialize stanza"
+                else
+                  extra="-config=/openbao/config/selfinit.hcl"
+                fi
+              fi
+              exec bao server -config=/openbao/config/config.hcl $extra
+          {{- else }}
           command: [bao]
           args: [server, -config=/openbao/config/config.hcl]
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -99,6 +138,14 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
+          {{- if .Values.selfInit.enabled }}
+          # pod 0 may wait a long time for its peers before it opens a port: the liveness probe starts after this succeeds
+          startupProbe:
+            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200", port: 8200, scheme: HTTPS}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 360
+          {{- end }}
           livenessProbe:
             httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200", port: 8200, scheme: HTTPS}
             initialDelaySeconds: 60
@@ -117,6 +164,9 @@ spec:
             - {name: tls, mountPath: /openbao/tls, readOnly: true}
             - {name: home, mountPath: /home/openbao}
             - {name: tmp, mountPath: /tmp}
+            {{- if .Values.selfInit.enabled }}
+            - {name: init-mark, mountPath: /openbao/mark, readOnly: true}
+            {{- end }}
             {{- if $plugin }}
             - {name: plugins, mountPath: /openbao/plugins}
             {{- end }}
@@ -129,6 +179,11 @@ spec:
           secret: {secretName: {{ include "openbao.tlsSecret" . }}, defaultMode: 0440}
         - {name: home, emptyDir: {}}
         - {name: tmp, emptyDir: {}}
+        {{- if .Values.selfInit.enabled }}
+        # written once after the first successful initialisation; optional: absent on a first start
+        - name: init-mark
+          configMap: {name: {{ include "openbao.initMark" . }}, optional: true}
+        {{- end }}
         {{- if $plugin }}
         - {name: plugins, emptyDir: {}}
         {{- end }}

@@ -12,7 +12,7 @@ metadata:
   namespace: {{ $ns }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
 data:
-  {{- range $f := list "common.sh" "init.sh" "publish.sh" "reconcile.sh" "status.sh" "ca.sh" "publish-status.sh" "kmip-cert.sh" "conformance.sh" }}
+  {{- range $f := concat (list "common.sh" "init.sh" "publish.sh" "reconcile.sh" "status.sh" "ca.sh" "publish-status.sh" "kmip-cert.sh" "conformance.sh") (ternary (list "mark.sh") (list) .Values.selfInit.enabled) }}
   {{ $f }}: |
     {{- $.Files.Get (printf "files/%s" $f) | nindent 4 }}
   {{- end }}
@@ -66,24 +66,11 @@ data:
     {{- end }}
   {{- end }}
   policy-reconciler.hcl: |
-    # Creates and configures transit keys (never deletes one), and manages only consumer-* policies and roles.
-    path "sys/mounts" { capabilities = ["read"] }
-    path "sys/mounts/transit" { capabilities = ["create", "read", "update"] }
-    path "transit/keys" { capabilities = ["list"] }
-    path "transit/keys/*" { capabilities = ["create", "read", "update", "list"] }
-    path "transit/config/keys" { capabilities = ["read", "update"] }
-    {{- if .Values.kv.enabled }}
-    path "sys/mounts/{{ .Values.kv.mount }}" { capabilities = ["create", "read", "update"] }
-    {{- end }}
-    path "sys/policies/acl" { capabilities = ["list"] }
-    path "sys/policies/acl/consumer-*" { capabilities = ["create", "read", "update", "delete"] }
-    path "auth/kubernetes/role" { capabilities = ["list"] }
-    path "auth/kubernetes/role/consumer-*" { capabilities = ["create", "read", "update", "delete"] }
+    {{- include "openbao.policy.reconciler" . | nindent 4 }}
   policy-status.hcl: |
-    path "sys/storage/raft/configuration" { capabilities = ["read"] }
-    path "transit/keys" { capabilities = ["list"] }
+    {{- include "openbao.policy.status" . | nindent 4 }}
   policy-snapshot.hcl: |
-    path "sys/storage/raft/snapshot" { capabilities = ["read"] }
+    {{- include "openbao.policy.snapshot" . | nindent 4 }}
 {{- if .Values.init.enabled }}
 ---
 # PUBLIC keys only. One file per share.

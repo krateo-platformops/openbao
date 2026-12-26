@@ -1,0 +1,31 @@
+suite: self-initialisation, mark Job
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/mark-job.yaml, templates/ops-configmaps.yaml]
+values: [../ci/values-selfinit.yaml]
+tests:
+  - it: a hook Job writes the mark after install and upgrade, with a ServiceAccount that has no token rights in the key store
+    template: templates/mark-job.yaml
+    asserts:
+      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "post-install,post-upgrade"}
+      - equal: {path: 'spec.template.spec.containers[0].command', value: [sh, /scripts/mark.sh]}
+      - contains: {path: 'spec.template.spec.containers[0].env', content: {name: INIT_OUTPUT_CM, value: openbao-init-output}}
+      - contains: {path: 'spec.template.spec.containers[0].env', content: {name: MARK_CM, value: openbao-initialised}}
+      - contains: {path: 'spec.template.spec.containers[0].env', content: {name: REPLICAS, value: "3"}}
+      - contains: {path: 'spec.template.spec.containers[0].env', content: {name: MODE, value: install}}
+  - it: no mark Job when self-initialisation is off
+    template: templates/mark-job.yaml
+    values: [../ci/values-kmip.yaml]
+    set: {selfInit.enabled: false, init.enabled: true}
+    asserts: [{hasDocuments: {count: 0}}]
+  - it: the mark script is shipped only with self-initialisation
+    template: templates/ops-configmaps.yaml
+    documentIndex: 0
+    asserts:
+      - exists: {path: 'data["mark.sh"]'}
+  - it: and not otherwise
+    template: templates/ops-configmaps.yaml
+    values: [../ci/values-kmip.yaml]
+    set: {selfInit.enabled: false, init.enabled: true}
+    documentIndex: 0
+    asserts:
+      - notExists: {path: 'data["mark.sh"]'}

@@ -23,6 +23,7 @@ if t=$(k8s_login status 2>/dev/null); then
   peers=$(bao operator raft list-peers -format=json 2>/dev/null | grep -c '"node_id"' || true)
   keys=$(bao list -format=json transit/keys 2>/dev/null | tr -d '[]" \n' || true)
   [ -n "$keys" ] || keys=none
+  if [ "${JWT_PINNED:-false}" = true ]; then bao read -format=json auth/jwt/config > /out/jwt-config.json 2>/dev/null || rm -f /out/jwt-config.json; fi
   bao token revoke -self >/dev/null 2>&1 || true
 fi
 {

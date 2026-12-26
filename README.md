@@ -35,6 +35,24 @@ and give one base64 PGP public key per init share (`init.pgpPublicKeys`). See [e
 gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 ```
 
+## The seal key (auto-unseal)
+
+**Keep the seal key for as long as the data exists or any backup made with it may still be restored. Do not delete or destroy
+it earlier: that makes the data and those backups worthless.** Without the key the store does not open again, neither after a
+restart nor after a restore, and there is no way round that. The release's client must also keep the right to use it.
+A snapshot restored into a release that uses another key still needs the key of the release it came from
+(docs/design.md, "Backup").
+
+**The restore command ends without an error also when the store then stays sealed.** After a restore wait a minute and look
+at every pod:
+
+```sh
+for i in 0 1 2; do echo "<release>-$i $(kubectl exec -n <ns> <release>-$i -c openbao -- bao status | grep '^Sealed')"; done
+```
+
+`Sealed  false` on all three means open; `Sealed  true` means the restore did not succeed. The check that ends with an error
+is in docs/design.md, "Backup".
+
 ## Values at a glance
 
 | Block | Purpose |
@@ -43,6 +61,7 @@ gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 | `tls.certManager` | issuer, duration, extra DNS names |
 | `unseal.mode` + `unseal.<mode>` | the hosting profile (closed schema per mode) |
 | `init` | shares, threshold, PGP public keys |
+| `selfInit` | off by default: the store initialises itself at first start, no recovery keys and no root token exist (needs auto-unseal) |
 | `transit.keys[]` | `{name, type: ed25519 \| aes256-gcm96, exportable: false, rotationPeriod}` |
 | `transit.disableUpsert` | default `true`: `encrypt` never creates a missing key (a deleted key stays deleted even under a token that holds `create`) |
 | `kv` | opt-in KV v2 engine (`enabled`, `mount`, default `secret`) for consumers' exact-path secrets |
@@ -83,6 +102,136 @@ unseal:
     clientSecretRef: {name: openbao-kmip-client}
     caConfigMapRef: {name: kmip-server-ca, key: ca.crt}
 ```
+
+## Self-initialisation: a key store without recovery keys
+
+`selfInit.enabled: true` replaces the manual init Job. With auto-unseal (`unseal.mode: kmip`, or another non-Shamir mode) OpenBao
+initialises itself at its first start from an `initialize` stanza that only pod 0 carries. No recovery keys are generated and no
+root token is ever handed out: the stanza runs once with a root token that is revoked afterwards and never leaves the process.
+The stanza creates what the init Job and the reconciler create today (Kubernetes auth, the transit mount, the reconciler, status
+and snapshot policies and roles) and ONE administration role. The render refuses `selfInit` together with `init.enabled`, and
+without auto-unseal.
+
+* **Administration role** `admin`, bound to one dedicated ServiceAccount (`selfInit.admin.serviceAccount`, default
+  `<release>-admin`) that no workload uses; the render refuses a chart workload ServiceAccount here. Its tokens live
+  `selfInit.admin.tokenTtl` (default 10m, never longer than `tokenMaxTtl`). It may manage policies, auth roles, mounts and
+  transit keys, seal the store, take and restore snapshots and start a recovery-key rotation. It has no right to sign, none on
+  any KV path and none to delete or export a key.
+* **Head-record repair roles** (`selfInit.repairRoles`, each `{name, kvPath}`): the role `repair-<name>` may read the record and
+  its versions, write it with the version check and undelete it, on exactly that one KV path. It is bound to nothing
+  (`_unbound_`). To repair, an operator binds it with the administration role to a ServiceAccount, repairs, and binds it back:
+
+  ```sh
+  bao write auth/kubernetes/role/repair-head bound_service_account_names=<sa> bound_service_account_namespaces=<ns> \
+      token_policies=repair-head token_ttl=10m token_max_ttl=30m
+  # ... repair, then unbind
+  bao write auth/kubernetes/role/repair-head bound_service_account_names=_unbound_ bound_service_account_namespaces=_unbound_ \
+      token_policies=repair-head token_ttl=10m token_max_ttl=30m
+  ```
+* **Audit log**: with `selfInit.audit.stdout` (default true) every request is written to the pod's standard output with tokens
+  and JWTs as `hmac-sha256:` values, so a use of the administration role or of a repair role shows up in the log stream.
+* **Only pod 0 initialises, and only when it is sure.** It starts the stanza only when every other peer has answered "not
+  initialised". A peer that does not answer (not started, name not resolved) means pod 0 waits and says which one
+  (`self-initialisation: waiting, no answer yet from: ...`). A peer that holds a store means pod 0 joins it.
+* **A mark that the release was initialised once.** After the first success a hook Job writes the ConfigMap
+  `<release>-initialised`. If the mark exists and pod 0 finds its own volume empty and no peer holding a store, pod 0
+  refuses to start with: "This key store was initialised before, but its storage is empty. Restore it from a snapshot." To start
+  a new, empty store on purpose, delete that ConfigMap first. `helm uninstall` keeps the mark (and the volumes); a reinstall
+  with the volumes kept finds the same store.
+* **A store initialised by hand is left alone** when the value is switched on: the stanza never runs on an initialised store.
+  The mark Job cannot tell such a store from a half-made one, so confirm it before (or after the first, refused) upgrade:
+  `kubectl create configmap <release>-initialised -n <ns> --from-literal=initialised-by=hand`
+
+**Limit.** Whoever may create pods in the key store's namespace, or tokens for the administration ServiceAccount, administers
+the key store; in effect every cluster administrator. The administration role can write policies and bind roles, so it can give
+itself rights it does not hold (for example signing); that is a use of the role, it appears in the audit log, and it is not
+prevented technically.
+
+### A second sign-in for the administration role: pinned cluster key
+
+`selfInit.admin.jwt.enabled: true` (off by default) adds an independent way in: `auth/jwt` with the public key(s) of the cluster's
+ServiceAccount token signer, pinned in the store, and one role `admin-bootstrap` (policy `admin`). It does not depend on the
+store's `auth/kubernetes/config`, so a broken Kubernetes sign-in (wrong host, wrong issuer) has a way out without a restore. A token
+is accepted only if it is issued for the ServiceAccount `selfInit.admin.serviceAccount` AND for the dedicated audience
+(`selfInit.admin.jwt.audience`, default `<release>-admin-bootstrap`); a plain token of that account, or a token of any other account,
+is refused.
+
+```sh
+kubectl create token <release>-admin -n <ns> --audience <release>-admin-bootstrap --duration 10m \
+  | bao write auth/jwt/login role=admin-bootstrap jwt=-      # read from standard input: not in the process list
+```
+
+* **Who can use it**: whoever can create a token for the administration ServiceAccount, the same people as for the Kubernetes
+  sign-in (see the limit above). Nobody else is added.
+* **What is recorded**: the audit log on standard output holds the login on `auth/jwt/login` with the role name and every later
+  request under the token; token values and JWTs appear only as `hmac-sha256:` values.
+* **Getting the keys for the values**: the cluster publishes its signing keys at `/openid/v1/jwks` (`kubectl get --raw /openid/v1/jwks`);
+  with kubeadm the file is also `/etc/kubernetes/pki/sa.pub` on the control plane. An RSA JWKS key becomes a PEM with
+  openssl:
+
+  ```sh
+  hex=$(jq -r '.keys[0].n' jwks.json | tr -- '-_' '+/' | base64 -d 2>/dev/null | od -An -v -tx1 | tr -d ' \n')
+  printf 'asn1=SEQUENCE:spki\n[spki]\nalg=SEQUENCE:alg\nkey=BITWRAP,SEQUENCE:rsa\n[alg]\noid=OID:rsaEncryption\nnull=NULL\n[rsa]\nn=INTEGER:0x%s\ne=INTEGER:0x010001\n' "$hex" > pin.cnf
+  openssl asn1parse -genconf pin.cnf -noout -out pin.der && openssl pkey -pubin -inform DER -in pin.der -out pin.pem
+  ```
+  Give the PEM(s) as `selfInit.admin.jwt.publicKeys`. (A base64url value whose length is not a multiple of 4 needs `=` padding first.)
+* **Update the pinned key when the cluster changes its signing key.** The key is stored once, at the first start; a later
+  `helm upgrade` does not change it. Update it with the administration role: `bao write auth/jwt/config jwt_validation_pubkeys=@new.pem`
+  (keep the old key in the file as long as old tokens must verify). The status ConfigMap carries `adminSignInKeyPinned`
+  (`ok`, `differs`, `unknown`); with `differs` the status Job fails, so an alert on it says that the pinned keys no longer
+  contain every key the cluster signs with. After the cluster has rotated its key and before the pinned key is updated, the Kubernetes
+  sign-in still works; if both are broken the way out is the snapshot restore.
+
+**If the Kubernetes sign-in in the store is broken** (wrong `kubernetes_host` or issuer written into `auth/kubernetes/config`) every
+role is refused, the administration role too. Without recovery keys and without the pinned-key sign-in above there is no other way in: restarting does not help and
+`sys/generate-root` is off. Repair it with an administration token that is still alive (at most `tokenTtl`), or restore a snapshot taken
+before the fault into a new, empty store (`helm uninstall`, delete the volumes and the mark, install, restore; the snapshot
+needs the same seal key to be readable).
+
+**Before any restore**, compare the checksum of the snapshot file in the pod with the one you hold: a file piped in with
+`kubectl exec -i` can arrive cut short. The steps are in [docs/design.md](docs/design.md), "Backup".
+
+**If pods are killed during the very first initialisation** (a node restart or an eviction while installing), the result was measured
+by killing all pods at many points of the first start. Pod 0 never clears its own storage by itself: from the outside a complete store
+killed before its mark was written looks the same as an interrupted one, and a complete store must never be cleared. The
+outcomes:
+
+* **The store is complete**: nothing to do.
+* **Nothing was initialised** (killed in the first seconds): pod 0 crash-loops with "cluster already has state", the peers retry
+  "failed to get raft challenge", and every pod's `bao status` says `Initialized false`. The mark Job fails with "the store is not
+  initialised". Nothing was stored anywhere. Delete the volumes of all pods of the release (`data-<release>-0`, `-1`, `-2`) and the
+  pods; the first start then runs again. Check `Initialized false` on every pod first.
+* **The store is initialised but the `initialize` stanza stopped part way**: the pods open, but the administration role is refused
+  and roles are missing. The post-install and post-upgrade mark Job detects it (its sign-in with the last request's role never
+  works), fails and writes no mark. What it tells you to do depends on what is known about the store:
+
+  | What exists | The Job says | What to do |
+  |---|---|---|
+  | No mark, no `<release>-init-output` | the initialisation was interrupted | First install: nothing can have been stored. Remove the release, delete its volumes and install again |
+  | The mark `<release>-initialised` | this store was complete before | Do **not** delete the volumes. Restore a snapshot or repair the sign-in |
+  | No mark, `<release>-init-output` | it cannot tell whether this is still the store initialised by hand | If it is, confirm it with the mark (below) and upgrade again. If it is a new store, remove the release, delete its volumes and install again |
+
+  Confirm a store you initialised by hand before you switch `selfInit` on, and it is never judged: `kubectl create configmap <release>-initialised -n <ns> --from-literal=initialised-by=hand`
+* **A peer was killed while joining**: it stays at "cluster already has state" and does not open; the store itself is fine. Delete that
+  peer's volume and the pod, then run `helm upgrade` so that the mark Job runs.
+
+A stuck peer and a half-made store can look alike (a pod at "cluster already has state"). One sign-in on an open pod tells them
+apart; it prints the policies of the role, never a token:
+
+```sh
+kubectl create token <release>-init -n <ns> \
+  | kubectl exec -i -n <ns> <release>-0 -c openbao -- bao write -field=token_policies auth/kubernetes/login role=mark jwt=-
+```
+
+It answers: the store is complete, only the stuck peer needs the repair. It is refused: the initialisation was interrupted
+(table above). No pod is open at all: see "Nothing was initialised".
+
+**Install reports done only with quorum.** Joined peers start as non-voters and are promoted shortly after. The post-install mark Job
+reads the raft configuration with a read-only role (policy `status`, bound to the init ServiceAccount) and waits until every
+peer is a voter; if that does not happen within 5 minutes the Job fails and says so.
+
+With node-local volumes, a re-created volume may bind to another node; with `antiAffinity.mode: required` a peer can then stay
+Pending. Use network storage, or `preferred`.
 
 ## Request the KMIP client certificate in the cluster
 

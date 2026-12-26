@@ -58,4 +58,19 @@ data:
     {{- end }}
     {{- end }}
     {{- include "openbao.sealStanza" . | nindent 4 }}
+    {{- if .Values.selfInit.enabled }}
+    {{- if .Values.selfInit.audit.stdout }}
+
+    audit "file" "stdout" {
+      description = "Audit log to standard output"
+      options {
+        file_path = "stdout"
+      }
+    }
+    {{- end }}
+  # Read by pod 0 only, and only while no peer is initialised (see the server command in the StatefulSet). Three pods that
+  # start together would each initialise a store of their own.
+  selfinit.hcl: |
+    {{- include "openbao.selfInitStanza" . | nindent 4 }}
+    {{- end }}
 {{- end }}

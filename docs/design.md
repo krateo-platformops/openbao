@@ -254,6 +254,37 @@ Until step 3 is done the reconcile Jobs report that the cluster is sealed or not
 so a Shamir install is never reported failed because a human has not acted yet. After every node restart the cluster is
 sealed again until the shares are re-entered.
 
+## Self-initialisation
+
+`selfInit.enabled` is the alternative to the init Job above. OpenBao's own `initialize` stanza runs once at the first start of an
+auto-unsealed store, with a root token that is never returned and is revoked afterwards. No recovery keys exist and nobody holds
+a root token. The audit device is configured in the server config file (`audit "file" "stdout"`), not as an `initialize`
+request: as a request it makes the first unseal fail.
+
+Pod 0 alone carries the stanza (a separate config file chosen by the server command): with a parallel pod start each pod
+otherwise initialised its own store. Pod 0 reads the peers' `bao status` first. It initialises only if every peer answered "not
+initialised"; no answer is a reason to wait, never a decision. A lasting mark (a ConfigMap written after the first success,
+mounted optionally) turns "own volume empty and no peer holds a store" into a refusal, because that state is the loss of the
+store, not a first install. The design takes the refusal over a silent second store: a second store would have a new signing
+key and would make the first one's records unverifiable with the new key.
+
+Kills during the first initialisation were measured. Whether a store that finds its own raft state, without a mark, was ever
+initialised cannot decide whether it may be cleared: a store can be initialised and still incomplete (the stanza stopped part
+way), and a complete one killed before its mark looks like a half-made one to every outside observer. So nothing is cleared
+automatically. The last request of the stanza creates the role `mark`; the post-install Job signs in with it, which proves the stanza
+ran to the end, and only then writes the mark and waits for the peers to become voters. An interrupted store is reported at
+install time, in words, and its repair is documented in the README. An unconditional advice to delete volumes is given only on an install
+with no mark and no output of a manual initialisation; an upgrade never passes unless the sign-in works or the operator has confirmed
+a manual initialisation in the mark.
+
+The administration role is the only standing way to act on the store. Its policy cannot sign and has no KV path, yet it can write
+policies and bind roles, so in principle it can grant itself rights; the protection is the audit log and the access to its
+ServiceAccount, which equals cluster administration. The trade-off against holders of recovery parts: no secret has to be kept
+by people, and a broken Kubernetes sign-in is the case that needs a second door. With `selfInit.admin.jwt` the administration role also signs in with a
+ServiceAccount token for its own audience, verified against the cluster's signing public key pinned in the store, independent of
+`auth/kubernetes/config`. Without it the way out is a snapshot restore. Pinning means the key must be updated when the cluster changes its
+signing key; the status ConfigMap says when they differ.
+
 ## Declarative keys and consumers
 
 `transit.keys[]`: `{name, type, exportable: false, rotationPeriod}`. `ed25519` signs and verifies, `aes256-gcm96`
@@ -390,8 +421,58 @@ from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_
 workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
 seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
 
-Restoring a snapshot into a release that uses another key works only while the source's key is still readable by the new
-release's client, so back the seal key up too.
+**Putting a snapshot file into a pod.** Copy it with `kubectl cp`, compare it on both sides, and only then restore, on the
+**active** pod (a standby answers `307 Temporary Redirect` and nothing is restored):
+
+```sh
+pod=$(kubectl get pod -n <ns> -l openbao-active=true -o name | sed 's#pod/##')
+kubectl cp -n <ns> -c openbao s.snap "${pod}:/tmp/s.snap"
+sha256sum s.snap; kubectl exec -n <ns> $pod -c openbao -- sha256sum /tmp/s.snap   # the two must be equal
+read -rs BAO_TOKEN   # paste the token: it is not shown and does not end up in the shell history
+printf '%s\n' "$BAO_TOKEN" | kubectl exec -i -n <ns> $pod -c openbao -- sh -c \
+  'read -r BAO_TOKEN && export BAO_TOKEN && bao operator raft snapshot restore -force /tmp/s.snap'
+unset BAO_TOKEN
+kubectl exec -n <ns> $pod -c openbao -- rm /tmp/s.snap
+```
+
+**The restore is not done until the store is open.** The restore command exits 0 also when the store then stays sealed, so
+wait and require every pod to be open. This ends with an error if one is not:
+
+```sh
+sleep 60
+( for i in 0 1 2; do kubectl exec -n <ns> <release>-$i -c openbao -- bao status >/dev/null ||
+    { echo "<release>-$i is not open: the restore did NOT succeed" >&2; exit 1; }; done )
+```
+
+Then read a value you know, with a token that may read it.
+
+Do not pipe the file in with `kubectl exec -i ... -- sh -c 'cat > /tmp/s.snap' < s.snap`: with kubectl 1.37 this was seen to
+cut the file short and still exit 0 (3 of 30 copies of a 115 KiB file, 30 of 30 of a 3 MB file). The restore of such a file fails with
+`failed to read snapshot file ... unexpected EOF`.
+
+**A restored store keeps needing the seal key of the store the snapshot came from**, also when the release it is restored into
+uses another key: at the restore, and at every later start of its pods. Keep that key, and the right of the release's client
+to use it, for as long as the restored store lives. Measured with a KMIP key service (a test server), three restores each into
+a fresh store that uses another key:
+
+| The source's key | Result |
+|---|---|
+| usable by the client | the restore works; a stored value and signatures of the old key check out, also after restarting the pods |
+| usable at the restore, right withdrawn afterwards | sealed at the next restart of the pods |
+| right withdrawn before the restore | the store is sealed after the restore; with the right given back and the pods restarted it opens, data complete (tried once) |
+| destroyed | the store is sealed after the restore and does not open |
+
+**The restore command does not tell:** it exits 0 and prints nothing, and seconds later every pod is `initialized: true,
+sealed: true`. The reason is in the server log, here with the source's key (object `3`, while the release is configured with
+`4`) destroyed:
+
+```
+failed to unseal core: error="fetching stored unseal keys failed: failed to decrypt keys from storage: error decrypting
+data encryption key: Operation failed (status=\"OperationFailed\", reason=\"ItemNotFound\") Could not locate object: 3"
+```
+
+So check `bao status` on every pod after a restore. Whether the stored data can be re-wrapped with the new release's key was
+not tested: do not plan on it.
 
 Restoring into a release in another namespace: the restored data carries the Kubernetes-auth roles of the source release, which
 are bound to the source namespace. The `reconcile` and `status` Jobs of the new release then fail to log in and the Job log says

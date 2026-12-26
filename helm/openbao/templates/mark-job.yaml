@@ -1,0 +1,63 @@
+{{- if not (include "openbao.csrOnly" .) }}
+{{- if .Values.selfInit.enabled }}
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-mark
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ add (int .Values.init.waitTimeoutSeconds) 400 }}
+  template:
+    metadata:
+      labels:
+        {{- include "openbao.clientLabels" . | nindent 8 }}
+        app.kubernetes.io/component: init
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "openbao.sa" (list . "init") }}
+      {{- include "openbao.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: mark
+          image: {{ include "openbao.toolsImage" . | quote }}
+          imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+          command: [sh, /scripts/mark.sh]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: MARK_CM, value: {{ include "openbao.initMark" . | quote }}}
+            - {name: INIT_OUTPUT_CM, value: {{ printf "%s-init-output" $fn | quote }}}
+            - {name: NS, value: {{ $ns | quote }}}
+            - {name: ADDR, value: {{ include "openbao.activeAddr" . | quote }}}
+            - {name: WAIT, value: {{ .Values.init.waitTimeoutSeconds | quote }}}
+            - {name: REPLICAS, value: {{ .Values.replicas | quote }}}
+            # decides what a failed sign-in of the role "mark" means (files/mark.sh)
+            - {name: MODE, value: {{ if .Release.IsInstall }}install{{ else }}upgrade{{ end }}}
+            - {name: HOME, value: /tmp}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: tls, mountPath: /openbao/tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
+        - name: tls
+          secret:
+            secretName: {{ include "openbao.tlsSecret" . }}
+            items: [{key: ca.crt, path: ca.crt}]
+        - {name: tmp, emptyDir: {}}
+{{- end }}
+{{- end }}

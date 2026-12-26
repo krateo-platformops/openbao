@@ -1,0 +1,12 @@
+# CI fixture: self-initialisation with the KMIP seal and no init Job.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init: {enabled: false}
+selfInit: {enabled: true}
+unseal:
+  mode: kmip
+  kmip:
+    endpoint: kmip.example.internal:5696
+    kmsKeyId: "1"
+    clientSecretRef: {name: kmip-client}
+    caSecretRef: {name: kmip-server-ca, key: ca.crt}
+    serverName: kmip.example.internal

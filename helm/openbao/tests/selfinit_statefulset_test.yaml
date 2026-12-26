@@ -1,0 +1,36 @@
+suite: self-initialisation, server command
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/configmap.yaml, templates/statefulset.yaml]
+values: [../ci/values-selfinit.yaml]
+tests:
+  - it: only pod 0 may initialise, only when every peer answered "not initialised" and no mark says it was initialised before
+    template: templates/statefulset.yaml
+    asserts:
+      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'POD_NAME##\*-\}" = "0"'}
+      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'https://openbao-1\.openbao-internal\.krateo-system\.svc:8200 https://openbao-2'}
+      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'no answer yet from'}
+      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'elif \[ -n "\$\(ls /openbao/mark 2>/dev/null\)" \]; then'}
+      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'initialised before, but its storage is empty\. Restore it from a snapshot'}
+      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'extra="-config=/openbao/config/selfinit\.hcl"'}
+      - equal: {path: 'spec.template.spec.containers[0].command', value: [sh, -c]}
+  - it: the mark counts whichever key it carries (written by the Job, or confirmed by an operator)
+    template: templates/statefulset.yaml
+    asserts:
+      - notMatchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: '-f /openbao/mark/'}
+  - it: pod 0 never clears its own storage
+    template: templates/statefulset.yaml
+    asserts:
+      - notMatchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: '-delete|rm -rf'}
+  - it: the mark is an optional ConfigMap volume and a startup probe covers the wait for peers
+    template: templates/statefulset.yaml
+    asserts:
+      - contains: {path: spec.template.spec.volumes, content: {name: init-mark, configMap: {name: openbao-initialised, optional: true}}}
+      - contains: {path: 'spec.template.spec.containers[0].volumeMounts', content: {name: init-mark, mountPath: /openbao/mark, readOnly: true}}
+      - equal: {path: 'spec.template.spec.containers[0].startupProbe.failureThreshold', value: 360}
+  - it: off by default the server command is the plain one
+    template: templates/statefulset.yaml
+    values: [../ci/values-kmip.yaml]
+    set: {selfInit.enabled: false, init.enabled: true}
+    asserts:
+      - equal: {path: 'spec.template.spec.containers[0].command', value: [bao]}
+      - notExists: {path: 'spec.template.spec.containers[0].startupProbe'}

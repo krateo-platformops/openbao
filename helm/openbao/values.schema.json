@@ -820,6 +820,84 @@
         }
       }
     },
+    "selfInit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stdout": {
+              "type": "boolean"
+            }
+          }
+        },
+        "repairRoles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "kvPath"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,30}$"
+              },
+              "kvPath": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*[A-Za-z0-9]$"
+              }
+            }
+          }
+        },
+        "admin": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "serviceAccount": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+              "maxLength": 253
+            },
+            "tokenTtl": {
+              "type": "string",
+              "pattern": "^[0-9]+(s|m|h)$"
+            },
+            "tokenMaxTtl": {
+              "type": "string",
+              "pattern": "^[0-9]+(s|m|h)$"
+            },
+            "jwt": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "audience": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._:/-]{0,253}$"
+                },
+                "publicKeys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^-----BEGIN PUBLIC KEY-----[A-Za-z0-9+/=\\s]+-----END PUBLIC KEY-----\\s*$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "init": {
       "type": "object",
       "additionalProperties": false,
