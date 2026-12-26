@@ -439,8 +439,29 @@ Do not pipe the file in with `kubectl exec -i ... -- sh -c 'cat > /tmp/s.snap' <
 cut the file short and still exit 0 (3 of 30 copies of a 115 KiB file, 30 of 30 of a 3 MB file). The restore of such a file fails with
 `failed to read snapshot file ... unexpected EOF`.
 
-Restoring a snapshot into a release that uses another key works only while the source's key is still readable by the new
-release's client, so back the seal key up too.
+**A restored store keeps needing the seal key of the store the snapshot came from**, also when the release it is restored into
+uses another key: at the restore, and at every later start of its pods. Keep that key, and the right of the release's client
+to use it, for as long as the restored store lives. Measured with a KMIP key service (a test server), three restores each into
+a fresh store that uses another key:
+
+| The source's key | Result |
+|---|---|
+| usable by the client | the restore works; a stored value and signatures of the old key check out, also after restarting the pods |
+| usable at the restore, right withdrawn afterwards | sealed at the next restart of the pods |
+| right withdrawn before the restore | the store is sealed after the restore; with the right given back and the pods restarted it opens, data complete (tried once) |
+| destroyed | the store is sealed after the restore and does not open |
+
+**The restore command does not tell:** it exits 0 and prints nothing, and seconds later every pod is `initialized: true,
+sealed: true`. The reason is in the server log, here with the source's key (object `3`, while the release is configured with
+`4`) destroyed:
+
+```
+failed to unseal core: error="fetching stored unseal keys failed: failed to decrypt keys from storage: error decrypting
+data encryption key: Operation failed (status=\"OperationFailed\", reason=\"ItemNotFound\") Could not locate object: 3"
+```
+
+So check `bao status` on every pod after a restore. Whether the stored data can be re-wrapped with the new release's key was
+not tested: do not plan on it.
 
 Restoring into a release in another namespace: the restored data carries the Kubernetes-auth roles of the source release, which
 are bound to the source namespace. The `reconcile` and `status` Jobs of the new release then fail to log in and the Job log says
