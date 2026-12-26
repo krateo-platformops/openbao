@@ -426,9 +426,13 @@ seal key, so back the seal key up by the provider's means too. Test a restore be
 
 ```sh
 pod=$(kubectl get pod -n <ns> -l openbao-active=true -o name | sed 's#pod/##')
-kubectl cp -n <ns> -c openbao s.snap $pod:/tmp/s.snap
+kubectl cp -n <ns> -c openbao s.snap "${pod}:/tmp/s.snap"
 sha256sum s.snap; kubectl exec -n <ns> $pod -c openbao -- sha256sum /tmp/s.snap   # the two must be equal
-kubectl exec -n <ns> $pod -c openbao -- env BAO_TOKEN=<token> bao operator raft snapshot restore -force /tmp/s.snap
+read -rs BAO_TOKEN   # paste the token: it is not shown and does not end up in the shell history
+printf '%s\n' "$BAO_TOKEN" | kubectl exec -i -n <ns> $pod -c openbao -- sh -c \
+  'read -r BAO_TOKEN && export BAO_TOKEN && bao operator raft snapshot restore -force /tmp/s.snap'
+unset BAO_TOKEN
+kubectl exec -n <ns> $pod -c openbao -- rm /tmp/s.snap
 ```
 
 Do not pipe the file in with `kubectl exec -i ... -- sh -c 'cat > /tmp/s.snap' < s.snap`: with kubectl 1.37 this was seen to
