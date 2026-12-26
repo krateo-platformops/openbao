@@ -8,11 +8,21 @@ tests:
       - hasDocuments: {count: 0}
   - it: reads the status line of its own namespace
     set: {alerts.enabled: true}
+    documentIndex: 0
     asserts:
       - isKind: {of: Alert}
       - matchRegex: {path: spec.where, pattern: "JSONExtractString\\(Body, 'msg'\\) = 'openbao status'"}
       - matchRegex: {path: spec.where, pattern: "'krateo-system'"}
       - matchRegex: {path: spec.where, pattern: "IN \\('problem', 'unknown'\\)"}
+      - equal: {path: spec.thresholdType, value: above}
+  - it: fires when the line stops coming or never came
+    set: {alerts.enabled: true, alerts.silentAfterSeconds: 900}
+    documentIndex: 1
+    asserts:
+      - isKind: {of: Alert}
+      - matchRegex: {path: spec.where, pattern: "'krateo-system' AND Timestamp >= now\\(\\) - INTERVAL 900 SECOND\\) > 0"}
+      - equal: {path: spec.thresholdType, value: below}
+      - matchRegex: {path: spec.description, pattern: "900 seconds, or none ever"}
   - it: without the status job there is no line to read
     set: {alerts.enabled: true, status.enabled: false}
     asserts:

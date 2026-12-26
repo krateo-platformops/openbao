@@ -45,7 +45,8 @@ kubectl get cm openbao-status -n <ns> -o jsonpath='{.data}'                     
 ```
 
 The status job also prints one JSON line at every run (`"msg":"openbao status"`, `status` `ok`, `problem` or `unknown`);
-`alerts.enabled` adds an Alert on it.
+`alerts.enabled` adds two Alerts on it: one for a newest line that says `problem` or `unknown`, one for no line in
+`alerts.silentAfterSeconds` (default 20 minutes).
 
 ## The seal key (auto-unseal)
 

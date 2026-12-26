@@ -276,6 +276,8 @@ status:
 # store. Off by default.
 alerts:
   enabled: false
+  # A second Alert fires when no status line has come for this long, or none at all (the job runs every 5 minutes).
+  silentAfterSeconds: 1200
 
 # helm test: sign + verify through a probe key with a probe consumer, plus a refused outsider.
 conformanceProbe:

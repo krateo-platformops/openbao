@@ -16,4 +16,22 @@ spec:
   thresholdType: above
   interval: 15m
   description: "A server of the key store is sealed or does not answer, or the status job could not find out. A pod stays Ready while it is sealed."
+---
+{{- /* The same line, the other way round: no news is not good news. The where is a gate on "a line came recently", so every
+row of the window counts while it holds and none does without one: below 1 fires, also when there never was a line. */ -}}
+{{- $fresh := printf "(SELECT count() FROM otel_logs WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND Timestamp >= now() - INTERVAL %d SECOND) > 0" .Release.Namespace (int .Values.alerts.silentAfterSeconds) }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "openbao.fullname" . }}-status-silent
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  displayName: "Key store state not reported"
+  severity: High
+  where: {{ $fresh | quote }}
+  threshold: 1
+  thresholdType: below
+  interval: 15m
+  description: {{ printf "No status line of the key store has arrived for %d seconds, or none ever: the status job does not run or its logs do not arrive, so nobody knows whether the store is sealed." (int .Values.alerts.silentAfterSeconds) | quote }}
 {{- end }}
