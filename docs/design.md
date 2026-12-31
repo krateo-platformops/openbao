@@ -193,6 +193,9 @@ update can go on past a server that did not open.
 - *PodDisruptionBudget*: a sealed server counts as down, so an open one is not evicted next to it. `unhealthyPodEvictionPolicy:
   AlwaysAllow` lets a sealed one be evicted at any time; otherwise a fully sealed store would hold up every node drain. (Kubernetes 1.30, the
   oldest version the chart supports, has the field on by default; it is stable since 1.31.)
+- *Known limit*: if the key service is unreachable in a way that connections hang, and the leading server is restarted in that
+  time, signing can pause for about two minutes; it resumes by itself. The server that takes over asks the key service once before it
+  serves, and that connection attempt ends only with the operating system's own limit; `unseal.kmip.timeout` does not cover it.
 
 ## Initialisation and where every secret lives
 

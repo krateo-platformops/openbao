@@ -43,6 +43,8 @@ One exception: before the very first initialisation a server is Ready too, so th
 * **A rolling update stops at the first server that does not open.** The other two stay open and serve. When the seal key can be
   used again the sealed server opens by itself and the update goes on; nothing has to be started by hand. A `helm upgrade --wait`
   that runs out of time meanwhile reports a failure: run it again afterwards.
+* **Known limit.** If the key service is unreachable in a way that connections hang, and the leading server is restarted in that
+  time, signing can pause for about two minutes; it resumes by itself.
 * **With `unseal.mode: shamir`** an update waits at every server until you have unsealed it.
 * **Node drains**: while one server is sealed the PodDisruptionBudget refuses to evict an open one. A sealed one may always be evicted.
 
