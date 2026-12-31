@@ -45,6 +45,11 @@ One exception: before the very first initialisation a server is Ready too, so th
   that runs out of time meanwhile reports a failure: run it again afterwards.
 * **Known limit.** If the key service is unreachable in a way that connections hang, and the leading server is restarted in that
   time, signing can pause for about two minutes; it resumes by itself.
+  Both must come together: when connections are refused instead, the pause was about 1 second in tests, and when another server
+  than the leading one restarts first there was none.
+* **When the key service is back** a restart of all servers finishes by itself. In tests all three were ready after 17 to 43 seconds
+  if connections had been hanging, and after about 3.5 to 5 minutes if they had been refused: a server that cannot reach the key
+  service ends and is started again, and Kubernetes waits longer before each new start.
 * **With `unseal.mode: shamir`** an update waits at every server until you have unsealed it.
 * **Node drains**: while one server is sealed the PodDisruptionBudget refuses to evict an open one. A sealed one may always be evicted.
 
