@@ -12,10 +12,12 @@
 #   takeover  as "away", but the active server is restarted first, so another one has to take over without the key service
 #   drain     two servers sealed: a node drain does not take away the last open one, and may take the sealed ones
 #   closed    all three servers sealed: none is ready, none holds up a node drain, all open again when the key is back
+#   restart   openbao-2 is gone for long and openbao-0 restarts: it opens without waiting for openbao-2, and the store signs
 #   shamir    first installation with --wait, restore of a snapshot and new shares, with sealed servers opened by hand through their
 #             internal names; a rolling restart waits at each server until it is unsealed
 #
-# STEPS="selfinit refused" runs some of them ("refused", "away", "takeover", "drain" and "closed" need "selfinit"). CHART=<dir> tests another chart tree.
+# STEPS="selfinit refused" runs some of them ("refused", "away", "takeover", "drain", "closed" and
+# "restart" need "selfinit"). CHART=<dir> tests another chart tree.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -26,7 +28,7 @@ export GNUPGHOME="$WORK/gnupg"; mkdir -m 700 "$GNUPGHOME"
 . "$here/hack/e2e-lib.sh"
 PREVIOUS_VERSION=${PREVIOUS_VERSION:-0.2.1}
 AUDIT_WORM_VERSION=${AUDIT_WORM_VERSION:-0.2.11}
-STEPS=${STEPS:-upgrade selfinit refused away takeover drain closed shamir}
+STEPS=${STEPS:-upgrade selfinit refused away takeover drain closed restart shamir}
 HOLD=${HOLD:-150}   # seconds a stopped rollout is watched
 SETTLE=${SETTLE:-600}   # seconds a step waits for the rollout of the step before (the kubelet's longest restart pause is 5 minutes)
 NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_C=krateo-system   # NS_C: where the example's consumers live
@@ -473,6 +475,39 @@ step_closed() {
   retry 300 all_unsealed "$ns" || fail "closed: the servers did not open after the key came back"
   retry 120 has_active "$ns" || fail "closed: no active server"
   signs "$ns" "$WORK/i.pem" || fail "closed: no valid signature afterwards"
+}
+
+# openbao-0 asks its peers only while it could initialise. Twice, because two things tell it that the store exists: the mark together
+# with its own data, and (with the mark taken away) openbao-1, which holds the store.
+step_restart() {
+  local ns=$NS_I node u0 u2 begin took round
+  settled restart "$ns"
+  node=$(kubectl get pod openbao-2 -n "$ns" -o jsonpath='{.spec.nodeName}'); u2=$(uid "$ns" 2)
+  kubectl get cm openbao-initialised -n "$ns" -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields)' > "$WORK/mark.json"
+  [ "$(jq '.data | length' "$WORK/mark.json")" -ge 1 ] || fail "restart: control: there is no mark"
+  # shellcheck disable=SC2064
+  trap "kubectl apply -f '$WORK/mark.json' >/dev/null 2>&1 || true; kubectl uncordon '$node' >/dev/null 2>&1 || true" EXIT
+  # its volume and the anti-affinity leave openbao-2 no other node: it stays Pending
+  kubectl cordon "$node" >/dev/null
+  kubectl delete pod openbao-2 -n "$ns" --wait=true >/dev/null
+  gone2() { local u; u=$(uid "$ns" 2); [ -n "$u" ] && [ "$u" != "$u2" ] && [ "$(kubectl get pod openbao-2 -n "$ns" -o jsonpath='{.status.phase} {.spec.nodeName}')" = "Pending " ]; }
+  retry 60 gone2 || fail "restart: control: openbao-2 is not gone"
+  retry 120 signs "$ns" "$WORK/i.pem" || fail "restart: control: openbao-0 and openbao-1 do not sign without openbao-2"
+  for round in "with the mark" "without the mark"; do
+    [ "$round" = "with the mark" ] || kubectl delete cm openbao-initialised -n "$ns" >/dev/null
+    u0=$(uid "$ns" 0)
+    kubectl delete pod openbao-0 -n "$ns" --wait=true >/dev/null; begin=$SECONDS
+    new0() { local u; u=$(uid "$ns" 0); [ -n "$u" ] && [ "$u" != "$u0" ] && is_open "$ns" 0; }
+    retry 60 new0 || { kubectl logs -n "$ns" openbao-0 -c openbao --tail=3 2>&1 | cut -c1-260 | sed 's/^/[restart] /'; fail "restart: $round, openbao-0 did not open within 60 s while openbao-2 is gone"; }
+    took=$((SECONDS - begin))
+    retry 60 signs "$ns" "$WORK/i.pem" || fail "restart: $round, openbao-0 is open and the store does not sign"
+    log "restart: $round, openbao-0 open after $took s, a signature after $((SECONDS - begin)) s"
+    gone2 || fail "restart: control: openbao-2 came back during the test"
+  done
+  kubectl apply -f "$WORK/mark.json" >/dev/null; kubectl uncordon "$node" >/dev/null
+  retry 300 all_unsealed "$ns" || fail "restart: openbao-2 did not open after it came back"
+  [ "$(for i in 0 1 2; do bao0 "$ns" "openbao-$i" bao status -format=json 2>/dev/null | jq -r .cluster_id; done | sort -u | wc -l | tr -d ' ')" = 1 ] || fail "restart: the servers do not share one store"
+  signs "$ns" "$WORK/i.pem" || fail "restart: no valid signature afterwards"
 }
 
 step_shamir() {

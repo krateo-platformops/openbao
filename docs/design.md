@@ -541,7 +541,7 @@ the platform and all pods unseal, the request objects are gone, no ServiceAccoun
 (SubjectAccessReviews), and a second valid certificate for the same key restarts the pods, which unseal again;
 (E) checks the CA ConfigMap in the consumer namespace. A second script, `hack/e2e-rollout.sh`, runs on a cluster of its own: the update
 from the previous release and the way back, `selfInit` together with `unseal.kmip.csr`, and rolling restarts while the key service
-refuses the key, while it is away, and in mode `shamir`. The first script is what settles the PGP file
+refuses the key, while it is away, and in mode `shamir`, and a restart of pod 0 while another server is gone. The first script is what settles the PGP file
 format accepted by `-pgp-keys` and that the kubectl image has a shell.
 
 Until that gate has run green once, treat the chart as unproven on a cluster. Still outside it: the cloud seals
