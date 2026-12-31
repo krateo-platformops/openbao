@@ -13,11 +13,14 @@
 #   drain     two servers sealed: a node drain does not take away the last open one, and may take the sealed ones
 #   closed    all three servers sealed: none is ready, none holds up a node drain, all open again when the key is back
 #   restart   openbao-2 is gone for long and openbao-0 restarts: it opens without waiting for openbao-2, and the store signs
+#   emptied   openbao-2 is gone and openbao-0 comes back with an empty volume: it joins and never initialises; with openbao-2 back
+#             it is one store again, with the same key
+#   first     first installation while openbao-2 is kept away: nothing is initialised until openbao-2 answers, then exactly one store
 #   shamir    first installation with --wait, restore of a snapshot and new shares, with sealed servers opened by hand through their
 #             internal names; a rolling restart waits at each server until it is unsealed
 #
-# STEPS="selfinit refused" runs some of them ("refused", "away", "takeover", "drain", "closed" and
-# "restart" need "selfinit"). CHART=<dir> tests another chart tree.
+# STEPS="selfinit refused" runs some of them ("refused", "away", "takeover", "drain", "closed",
+# "restart" and "emptied" need "selfinit"). CHART=<dir> tests another chart tree.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,10 +31,10 @@ export GNUPGHOME="$WORK/gnupg"; mkdir -m 700 "$GNUPGHOME"
 . "$here/hack/e2e-lib.sh"
 PREVIOUS_VERSION=${PREVIOUS_VERSION:-0.2.1}
 AUDIT_WORM_VERSION=${AUDIT_WORM_VERSION:-0.2.11}
-STEPS=${STEPS:-upgrade selfinit refused away takeover drain closed restart shamir}
+STEPS=${STEPS:-upgrade selfinit refused away takeover drain closed restart emptied first shamir}
 HOLD=${HOLD:-150}   # seconds a stopped rollout is watched
 SETTLE=${SETTLE:-600}   # seconds a step waits for the rollout of the step before (the kubelet's longest restart pause is 5 minutes)
-NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_C=krateo-system   # NS_C: where the example's consumers live
+NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_F=bao-first; NS_C=krateo-system   # NS_C: where the example's consumers live
 EXAMPLE="$here/examples/audit-checkpoint-signer.yaml"
 KEY=audit-checkpoint; HEAD=secret/data/audit-worm/head
 
@@ -510,6 +513,106 @@ step_restart() {
   signs "$ns" "$WORK/i.pem" || fail "restart: no valid signature afterwards"
 }
 
+# has_stanza NS N: the running server process (not the shell that waits before it) was given the initialize stanza
+has_stanza() { case "$(bao0 "$1" "openbao-$2" sh -c "tr '\\0' ' ' < /proc/1/cmdline" 2>/dev/null)" in "bao server"*selfinit.hcl*) return 0;; esac; return 1; }
+says_initialised() { bao0 "$1" "openbao-$2" bao status -format=json 2>/dev/null | jq -e '.initialized == true' >/dev/null 2>&1; }
+start_log() { kubectl logs -n "$1" openbao-0 -c openbao 2>/dev/null | grep '^self-initialisation:' > "$WORK/start.log" || true; }
+cluster_ids() { local i; for i in 0 1 2; do bao0 "$1" "openbao-$i" bao status -format=json 2>/dev/null | jq -r '.cluster_id // "none"' || echo none; done | sort -u | tr '\n' ' '; }
+
+step_emptied() {
+  local ns=$NS_I node u0 u2 v0 id end round
+  settled emptied "$ns"
+  id=$(cluster_ids "$ns"); case "$id" in *none*|*" "?*) fail "emptied: control: the servers do not share one store before the test: $id";; esac
+  signs "$ns" "$WORK/i.pem" || fail "emptied: control: no signature before the test"
+  cp "$WORK/sig.der" "$WORK/before.der"
+  kubectl get cm openbao-initialised -n "$ns" -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields)' > "$WORK/mark.json"
+  [ "$(jq '.data | length' "$WORK/mark.json")" -ge 1 ] || fail "emptied: control: there is no mark"
+  # shellcheck disable=SC2064
+  trap "kubectl apply -f '$WORK/mark.json' >/dev/null 2>&1 || true; kubectl uncordon \$(kubectl get nodes -o name) >/dev/null 2>&1 || true" EXIT
+  for round in "without the mark" "with the mark"; do
+    settled emptied "$ns"
+    node=$(kubectl get pod openbao-2 -n "$ns" -o jsonpath='{.spec.nodeName}'); u2=$(uid "$ns" 2); u0=$(uid "$ns" 0)
+    v0=$(kubectl get pvc data-openbao-0 -n "$ns" -o jsonpath='{.metadata.uid}')
+    [ "$round" = "with the mark" ] || kubectl delete cm openbao-initialised -n "$ns" >/dev/null
+    kubectl cordon "$node" >/dev/null
+    kubectl delete pod openbao-2 -n "$ns" --wait=true >/dev/null
+    away2() { local u; u=$(uid "$ns" 2); [ -n "$u" ] && [ "$u" != "$u2" ] && [ "$(kubectl get pod openbao-2 -n "$ns" -o jsonpath='{.status.phase} {.spec.nodeName}')" = "Pending " ]; }
+    retry 60 away2 || fail "emptied: control: openbao-2 is not gone"
+    # a new claim is a new, empty volume; it goes only after the pod that uses it
+    kubectl delete pvc data-openbao-0 -n "$ns" --wait=false >/dev/null
+    kubectl delete pod openbao-0 -n "$ns" --wait=true >/dev/null
+    empty0() { local v u; v=$(kubectl get pvc data-openbao-0 -n "$ns" -o jsonpath='{.metadata.uid}'); u=$(uid "$ns" 0); [ -n "$v" ] && [ "$v" != "$v0" ] && [ -n "$u" ] && [ "$u" != "$u0" ] && [ "$(kubectl get pod openbao-0 -n "$ns" -o jsonpath='{.status.phase}')" = Running ]; }
+    retry 120 empty0 || { kubectl get pod,pvc -n "$ns"; fail "emptied: control: openbao-0 did not come back with a new volume"; }
+    decided() { start_log "$ns"; has_stanza "$ns" 0 || grep -q 'a peer already holds the store' "$WORK/start.log"; }
+    retry 60 decided || { tail -n 2 "$WORK/start.log" | cut -c1-260; fail "emptied: $round, openbao-0 does not join openbao-1 while openbao-2 is gone"; }
+    # it cannot finish joining without a majority; for a minute it must not turn into a store of its own
+    end=$((SECONDS + 60))
+    while [ $SECONDS -lt $end ]; do
+      if has_stanza "$ns" 0; then fail "emptied: $round, openbao-0 was started with the initialize stanza although openbao-1 holds the store"; fi
+      if says_initialised "$ns" 0; then fail "emptied: $round, openbao-0 has a store while there is no majority to join"; fi
+      sleep 5
+    done
+    sed "s/^/[emptied, $round] /" "$WORK/start.log" | cut -c1-260
+    away2 || fail "emptied: control: openbao-2 came back during the test"
+    [ "$round" = "with the mark" ] || kubectl apply -f "$WORK/mark.json" >/dev/null
+    kubectl uncordon "$node" >/dev/null
+    retry 600 all_unsealed "$ns" || { server_state "$ns"; fail "emptied: $round, not all servers are open after openbao-2 came back"; }
+    retry 120 has_active "$ns" || fail "emptied: $round, no active server after openbao-2 came back"
+    same_id() { [ "$(cluster_ids "$ns")" = "$id" ]; }
+    retry 120 same_id || fail "emptied: $round, the servers do not share the store from before: $(cluster_ids "$ns")"
+    public_key "$ns" > "$WORK/after.pem" || fail "emptied: $round, the public key cannot be read"
+    cmp -s "$WORK/i.pem" "$WORK/after.pem" || fail "emptied: $round, the public key is not the one from before"
+    printf 'e2e head' | openssl dgst -sha256 -verify "$WORK/after.pem" -signature "$WORK/before.der" >/dev/null || fail "emptied: $round, a signature from before does not verify any more"
+    signs "$ns" "$WORK/after.pem" || fail "emptied: $round, no valid signature afterwards"
+    log "emptied: $round, openbao-0 joined, one store with the same key"
+  done
+}
+
+step_first() {
+  local ns=$NS_F helm_pid end line id
+  kubectl create namespace "$ns"
+  kubectl create configmap kmip-ca -n "$ns" --from-file=ca.crt="$WORK/kmip-ca.crt"
+  kubectl get secret kmip-client-tls -n "$NS_K" -o json | jq '{apiVersion,kind,type,metadata:{name:"kmip-client"},data}' | kubectl apply -n "$ns" -f - >/dev/null
+  { common_values; kmip_values; printf 'init: {enabled: false}\nselfInit: {enabled: true}\n'; } > "$WORK/values-f.yaml"
+  # openbao-2 finds a claim that nothing can serve, so it has no node; the two others start
+  kubectl apply -n "$ns" -f - >/dev/null <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data-openbao-2}
+spec: {accessModes: [ReadWriteOnce], storageClassName: e2e-none, resources: {requests: {storage: 1Gi}}}
+EOF
+  helm install openbao "$CHART" -n "$ns" -f "$WORK/values-f.yaml" --timeout 15m > "$WORK/first.out" 2>&1 & helm_pid=$!
+  # shellcheck disable=SC2064
+  trap "kill $helm_pid 2>/dev/null || true" EXIT
+  nothing_yet() { # a FAIL as soon as any server has a store or was told to make one
+    if has_stanza "$ns" 0; then fail "first: openbao-0 was started with the initialize stanza although openbao-2 had not answered"; fi
+    if says_initialised "$ns" 0 || says_initialised "$ns" 1; then fail "first: a store was initialised although openbao-2 had not answered"; fi
+  }
+  # "waiting" with openbao-2 as the only one missing: openbao-1 has answered "not initialised"
+  names2() { line=$(tail -n 1 "$WORK/start.log"); case "$line" in *"no answer yet from: https://openbao-2."*) return 0;; esac; return 1; }
+  end=$((SECONDS + 300))
+  while :; do
+    nothing_yet; start_log "$ns"; ! names2 || break
+    [ $SECONDS -lt $end ] || { kubectl get pod,pvc -n "$ns"; fail "first: openbao-0 does not say that it waits for openbao-2: $line"; }
+    sleep 3
+  done
+  end=$((SECONDS + 75))
+  while [ $SECONDS -lt $end ]; do nothing_yet; sleep 3; done
+  start_log "$ns"; names2 || fail "first: openbao-0 stopped waiting: $line"
+  [ "$(kubectl get pod openbao-2 -n "$ns" -o jsonpath='{.status.phase} {.spec.nodeName}')" = "Pending " ] || fail "first: control: openbao-2 was not away"
+  kubectl get cm openbao-initialised -n "$ns" >/dev/null 2>&1 && fail "first: there is a mark although nothing is initialised"
+  log "first: for 75 s nothing was initialised; $line"
+  kubectl delete pvc data-openbao-2 -n "$ns" --wait=true --timeout=60s >/dev/null || fail "first: control: the claim that keeps openbao-2 away cannot be removed"
+  kubectl delete pod openbao-2 -n "$ns" --wait=true >/dev/null
+  wait "$helm_pid" || { tail -n 5 "$WORK/first.out"; kubectl logs -n "$ns" job/openbao-mark --tail=5 2>&1 || true; fail "first: the installation did not finish after openbao-2 came"; }
+  retry 300 all_unsealed "$ns" || { server_state "$ns"; fail "first: not all servers are open after openbao-2 came"; }
+  id=$(cluster_ids "$ns"); case "$id" in *none*|*" "?*) fail "first: the servers do not share one store: $id";; esac
+  has_stanza "$ns" 0 || fail "first: control: the initialising server is not recognised by its command, so the check above says nothing"
+  kubectl get cm openbao-initialised -n "$ns" >/dev/null || fail "first: no mark after the first success"
+  log "first: with openbao-2 there, exactly one store and one mark"
+  helm uninstall openbao -n "$ns" --wait >/dev/null
+}
+
 step_shamir() {
   local i j n ns=$NS_S u0 u1 u2 shares=() root active nonce out new
   { common_values; printf 'unseal: {mode: shamir}\ninit:\n  pgpPublicKeys:\n%s' "$PGP_YAML"; } > "$WORK/values-s.yaml"
@@ -576,7 +679,7 @@ step_shamir() {
 diag() {
   set +e
   kubectl get pods -A -o wide 2>&1 | grep -E 'bao-|e2e-' | head -40
-  for ns in $NS_U $NS_I $NS_S; do
+  for ns in $NS_U $NS_I $NS_F $NS_S; do
     for i in 0 1 2; do kubectl get pod "openbao-$i" -n "$ns" >/dev/null 2>&1 || continue; echo "-- $ns openbao-$i"; kubectl logs -n "$ns" "openbao-$i" -c openbao --tail=15 2>&1 | grep -v '"auth":' | cut -c1-300; done
   done
 }
