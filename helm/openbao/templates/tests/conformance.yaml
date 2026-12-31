@@ -42,6 +42,9 @@ spec:
         - {name: scripts, mountPath: /scripts, readOnly: true}
         - {name: tls, mountPath: /openbao/tls, readOnly: true}
         - {name: tmp, mountPath: /tmp}
+        {{- if $.Values.auth.kubernetes.audience }}
+        - {name: consumer-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+        {{- end }}
   volumes:
     - {name: scripts, configMap: {name: {{ $fn }}-scripts, defaultMode: 0555}}
     - name: tls
@@ -49,6 +52,13 @@ spec:
         secretName: {{ include "openbao.tlsSecret" $ }}
         items: [{key: ca.crt, path: ca.crt}]
     - {name: tmp, emptyDir: {}}
+    {{- with $.Values.auth.kubernetes.audience }}
+    # The probe signs in as a consumer, and consumer roles accept only this audience. The outsider gets the same token, so that it
+    # is its ServiceAccount that is refused and not its audience. Kubernetes adds no default token where a volume is mounted already.
+    - name: consumer-token
+      projected:
+        sources: [{serviceAccountToken: {path: token, audience: {{ . | quote }}, expirationSeconds: 600}}]
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

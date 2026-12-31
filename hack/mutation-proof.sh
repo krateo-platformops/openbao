@@ -13,7 +13,7 @@ fail=0
 suite() { helm unittest -f "tests/$1" "$2" </dev/null >/dev/null 2>&1; }
 
 echo "== control: the unmutated chart passes every covering suite"
-for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml ha_test.yaml selfinit_statefulset_test.yaml selfinit_csr_test.yaml; do
+for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml jobs_test.yaml ha_test.yaml selfinit_statefulset_test.yaml selfinit_csr_test.yaml; do
   suite "$s" "$base" || { echo "FAIL control: $s"; exit 1; }
 done
 echo "ok"
@@ -66,6 +66,9 @@ mutate "consumer podLabels: dropped from the rule" signing_keys_test.yaml templa
 mutate "consumer podLabels: labelled namespace stays closed" signing_keys_test.yaml templates/networkpolicy.yaml '{{- if and .ns (not .podLabels) }}' '{{- if .ns }}'
 mutate "consumer podLabels: mixed namespace refused" signing_keys_test.yaml $H '{{- if hasKey $unl $ns -}}' '{{- if false -}}'
 mutate "audience: back on the chart's own roles" signing_keys_test.yaml files/init.sh 'token_policies="$r" token_ttl="$TOKEN_TTL" token_max_ttl=30m' 'token_policies="$r" token_ttl="$TOKEN_TTL" token_max_ttl=30m $AUD'
+mutate "audience: the probe has a token for it" jobs_test.yaml templates/tests/conformance.yaml 'audience: {{ . | quote }}' 'audience: "another"'
+mutate "audience: the probe uses that token" jobs_test.yaml templates/tests/conformance.yaml 'mountPath: /var/run/secrets/kubernetes.io/serviceaccount' 'mountPath: /var/run/secrets/unused'
+mutate "audience: none set, no such token" jobs_test.yaml templates/tests/conformance.yaml '{{- with $.Values.auth.kubernetes.audience }}' '{{- with $.Values.auth.kubernetes.audience | default "x" }}'
 mutate "signing keys: ecdsa accepted for sign and verify" signing_keys_test.yaml $H '(list "ed25519" "ecdsa-p256" "ecdsa-p384")' '(list "ed25519")'
 mutate "egress api: a mode is required" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if not $a.mode -}}' '{{- if and false (not $a.mode) -}}'
 mutate "egress api: address needs cidrs" networkpolicy_refusals_test.yaml templates/_helpers.tpl '{{- if not $a.cidrs -}}' '{{- if and false (not $a.cidrs) -}}'

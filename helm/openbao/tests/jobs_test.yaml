@@ -53,6 +53,27 @@ tests:
         documentIndex: 1
       - contains: {path: 'spec.containers[0].env', content: {name: KEY, value: conformance-probe}}
         documentIndex: 0
+  - it: with an audience both probe pods sign in with a token for it, like a consumer
+    template: templates/tests/conformance.yaml
+    set: {auth.kubernetes.audience: audit-signer}
+    asserts:
+      - contains: {path: 'spec.containers[0].volumeMounts', content: {name: consumer-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}}
+      - contains: {path: spec.volumes, content: {name: consumer-token, projected: {sources: [{serviceAccountToken: {path: token, audience: audit-signer, expirationSeconds: 600}}]}}}
+  - it: without an audience the probe pods have no such token and sign in with their default one
+    template: templates/tests/conformance.yaml
+    asserts:
+      - equal:
+          path: 'spec.containers[0].volumeMounts'
+          value:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: tls, mountPath: /openbao/tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      - equal:
+          path: spec.volumes
+          value:
+            - {name: scripts, configMap: {name: openbao-scripts, defaultMode: 365}}
+            - {name: tls, secret: {secretName: openbao-tls, items: [{key: ca.crt, path: ca.crt}]}}
+            - {name: tmp, emptyDir: {}}
   - it: no probe pods when the probe is off
     template: templates/tests/conformance.yaml
     set: {conformanceProbe.enabled: false}

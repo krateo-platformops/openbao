@@ -24,6 +24,7 @@
 
 ### Fixed
 
+- `helm test` with `auth.kubernetes.audience` set: the probe signed in with its default ServiceAccount token, which the consumer role refuses, so the test always failed. Both probe pods now use a token for that audience. Nothing changes without an audience, and roles and policies are the same.
 - Docs and values comment for `listener.unauthedGenerateRoot`: `bao operator generate-root` (also with `-decode`) does not work, because it uses `sys/generate-root-token/...`, which the switch does not open. The documented steps now use `bao write` on `sys/generate-root/attempt` and `/update` and decode the token by hand (XOR with the otp).
 
 ## 0.2.1
