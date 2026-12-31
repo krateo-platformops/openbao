@@ -91,9 +91,15 @@ restarts cannot unseal, so renew and roll before the date. Rotation order, as ab
 on renewal), then restart one pod at a time and check each unseals before the next; the old certificate must stay valid
 until all pods have restarted. The e2e gate rotates the certificate and rolls the pods this way.
 
-*Outage.* A restarted pod unseals only while the KMIP server is reachable and the key is active. While the server is down
-a restarted pod stays sealed or fails to start (the e2e gate's negative control asserts that no pod unseals), and it comes
-back by itself once the server returns. Already unsealed pods keep serving.
+*Outage.* A restarted pod unseals only while the KMIP server is reachable and the key is active. Already unsealed pods keep
+serving. Two cases, both ending by themselves once the key can be used again:
+
+- *The server does not answer*: OpenBao asks it for the key's attributes while it starts and ends when it gets no answer. The
+  kubelet starts it again with a growing pause (up to 5 minutes), so the pod can take that long to come back.
+- *The server answers but does not decrypt* (for example a deactivated key: its state is not looked at during the start): the
+  pod runs, sealed, and tries again every 5 seconds.
+
+In both cases the pod is not Ready, so a rolling update stops there (see "Readiness").
 
 *Requesting the client certificate inside the cluster (`unseal.kmip.csr`).* Some KMIP services issue the client certificate from a
 certificate request you supply, so the private key can stay with you. Setting `unseal.kmip.csr.enabled` makes the chart do that in two
@@ -172,6 +178,21 @@ reach them. The alternative, asking the operator to repeat the same facts under 
 per-host editing this chart exists to avoid. So the chart renders its own StatefulSet, Services and PDB, closely following
 upstream's shape (service_registration labels, headless service with not-ready addresses, raft with `retry_join`).
 Upstream's `openbao-snapshot-agent` image is reused for backup rather than rewritten.
+
+## Readiness
+
+Ready means open: the readiness probe asks `/v1/sys/health` with `sealedcode=503`. The rolling update of a StatefulSet waits for a
+Ready pod before it takes the next one, and it does not look at the PodDisruptionBudget; so the probe alone decides whether an
+update can go on past a server that did not open.
+
+- *Not initialised counts as Ready* (`uninitcode=200`). The init Job is a post-install hook, and `helm install --wait` runs hooks
+  only when all pods are Ready. The limit that follows: a server that lost its volume and has not joined yet is Ready too.
+- *The startup and liveness probes accept a sealed server*: a restart does not open it.
+- *A server that is not Ready must still be reached by its name*, by its peers, the init Job and the status Job. The internal Service
+  has `publishNotReadyAddresses: true`.
+- *PodDisruptionBudget*: a sealed server counts as down, so an open one is not evicted next to it. `unhealthyPodEvictionPolicy:
+  AlwaysAllow` lets a sealed one be evicted at any time; otherwise a fully sealed store would hold up every node drain. (Kubernetes 1.30, the
+  oldest version the chart supports, has the field on by default; it is stable since 1.31.)
 
 ## Initialisation and where every secret lives
 
@@ -314,8 +335,9 @@ reads it back. OpenBao's `encrypt` creates a missing key when the token may `cre
 that was deleted stays deleted even under a mis-scoped token. The chart's own key creation uses `transit/keys/<name>`,
 which is not an upsert. Setting it to `false` is written back too, so the flag always matches the values.
 
-Example (see `examples/audit-checkpoint-signer.yaml`): an audit checkpoint signer, `sign` on the `ed25519` key
-`audit-checkpoint`. Its verifier would be a second consumer with `verify` on the same key.
+Example (see `examples/audit-checkpoint-signer.yaml`): the two consumers of the chart krateo-audit-worm. One signs with the
+`ecdsa-p256` key `audit-checkpoint` and writes one record in the KV engine, the other reads both. The key has no automatic rotation,
+because each new version's public key must be pinned by hand.
 
 Consumers authenticate with their ServiceAccount token at `auth/kubernetes/login` role `consumer-<name>` over
 `https://<release>-active.<namespace>.svc:8200`, and need the issuer's CA.
@@ -481,7 +503,16 @@ are bound to the source namespace. The `reconcile` and `status` Jobs of the new 
 
 ## Upgrades
 
-- `helm upgrade` rolls the StatefulSet one pod at a time (`RollingUpdate`, PDB `maxUnavailable: 1`). Take a raft snapshot first.
+- `helm upgrade` rolls the StatefulSet one pod at a time (`RollingUpdate`) and goes on only when the restarted server is open (see
+  "Readiness"). Take a raft snapshot first, and check that the seal's key service answers and that `bao status` says `Sealed  false`
+  on every server.
+- **Changed in 0.3.0:** a sealed server is not Ready any more. With `unseal.mode: shamir` open each server by hand before the next one
+  can restart; `helm upgrade --wait` waits for it. The upgrade from an earlier release already behaves like this, because the restarted
+  server carries the new check.
+- **Way back** (`helm rollback`): the store and its keys are not touched. A rollback that is started while an update stands still
+  restarts only the servers that were already updated, also the one that does not open: no pod has to be deleted by hand, because the
+  StatefulSet has `podManagementPolicy: Parallel`. Releases up to 0.2.1 call a sealed server Ready: before you go back to one of
+  them, check that the key service answers, because their update goes on past a sealed server.
 - The init Job re-runs and exits at once on an initialised cluster; the reconcile Job re-applies the declared state.
 - Changing the OpenBao image minor version: read OpenBao's upgrade notes; standbys restart before the active node.
 - Changing `unseal.mode` (seal migration) is not a values-only change: OpenBao needs the old seal marked `disabled = true`
@@ -505,7 +536,9 @@ only the request Job (no server), the Secret holds the key only, a rerun leaves 
 admission policy, the test CA signs the request, a certificate for another key is refused before anything is installed, phase 2 installs
 the platform and all pods unseal, the request objects are gone, no ServiceAccount of the release may read or change the Secret
 (SubjectAccessReviews), and a second valid certificate for the same key restarts the pods, which unseal again;
-(E) checks the CA ConfigMap in the consumer namespace. It is what settles the PGP file
+(E) checks the CA ConfigMap in the consumer namespace. A second script, `hack/e2e-rollout.sh`, runs on a cluster of its own: the update
+from the previous release and the way back, `selfInit` together with `unseal.kmip.csr`, and rolling restarts while the key service
+refuses the key, while it is away, and in mode `shamir`. The first script is what settles the PGP file
 format accepted by `-pgp-keys` and that the kubectl image has a shell.
 
 Until that gate has run green once, treat the chart as unproven on a cluster. Still outside it: the cloud seals

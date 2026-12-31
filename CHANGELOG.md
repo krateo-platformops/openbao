@@ -1,15 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+### Before you upgrade
+
+- **A sealed server is no longer Ready.** Its pod shows `0/1`, `helm upgrade --wait` waits until it is open, and a rolling update stops at the first server that does not open while the others go on serving. Until now a sealed server counted as Ready.
+- **With `unseal.mode: shamir`** every upgrade, this one included, waits at each server until it is unsealed by hand: open each one before the next can restart. Have the share holders ready, and give `--wait` enough time or leave it out.
+- **With auto-unseal** check that the key service answers before you upgrade. If it does not, the upgrade stops at the first server and goes on by itself when the service is back.
+- Before you start, look at `bao status` on every server: up to 0.2.1 a sealed one looks Ready. All three must be open.
+- The upgrade restarts the servers one at a time. The restarted server already carries the new check, so this first upgrade stops at a server that does not open too. No value has to be changed.
+
+### Changed
+
+- The readiness probe reports a sealed server as not ready (`sealedcode=503`); one that is not initialised yet stays Ready, so `helm install --wait` still reaches the init Job. The startup and liveness probes are unchanged: a sealed server is not restarted.
+- The PodDisruptionBudget has `unhealthyPodEvictionPolicy: AlwaysAllow`: a sealed server never holds up a node drain, and while one is sealed an open one is not evicted. The field is there and on by default in every Kubernetes version this chart supports (1.30 and later; stable since 1.31).
+- `examples/audit-checkpoint-signer.yaml` is now what the chart krateo-audit-worm needs: an `ecdsa-p256` key without automatic rotation, the head record in the KV engine, an audience, and one consumer each for its seal and its verify job (it showed an `ed25519` key rotated every 30 days). `hack/test-audit-example.sh` checks it.
 
 ### Added
 
+- `hack/e2e-rollout.sh`, a second end-to-end gate: the update from the previous release and the way back, rolling restarts while the key service refuses the key or is away and in mode `shamir`, and `selfInit` together with `unseal.kmip.csr`.
 - One JSON line at every run of the status job (sealed and unreachable servers, or `unknown` when the job could not ask), and `alerts.enabled` (default off) for two Alerts on it: a bad state, and no line at all for `alerts.silentAfterSeconds`. The job no longer counts its own inability to ask as an unreachable server.
 - `selfInit` (default off): the store initialises itself at the first start, with no recovery keys and no root token (needs auto-unseal). One administration role, an optional second sign-in with a pinned cluster key, a mark that protects an initialised store whose volumes are lost, and an install check that fails when the initialisation did not complete. Existing stores are not changed by switching it on.
 
 ### Fixed
 
 - Docs and values comment for `listener.unauthedGenerateRoot`: `bao operator generate-root` (also with `-decode`) does not work, because it uses `sys/generate-root-token/...`, which the switch does not open. The documented steps now use `bao write` on `sys/generate-root/attempt` and `/update` and decode the token by hand (XOR with the otp).
+
+## 0.2.1
 
 ### Fixed
 

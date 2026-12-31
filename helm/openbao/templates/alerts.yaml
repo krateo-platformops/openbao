@@ -15,7 +15,7 @@ spec:
   threshold: 1
   thresholdType: above
   interval: 15m
-  description: "Two runs of the status job in a row, for about 10 minutes: at least one server of the key store is sealed or does not answer, or the job could not find out. A pod stays Ready while it is sealed. The last status lines name the cause (README)."
+  description: "Two runs of the status job in a row, for about 10 minutes: at least one server of the key store is sealed or does not answer, or the job could not find out. The last status lines name the cause (README)."
 {{- if .Values.alerts.silentEnabled }}
 ---
 {{- /* The same line, the other way round: no news is not good news. The where is a gate on "a line came recently", so every

@@ -13,7 +13,7 @@ fail=0
 suite() { helm unittest -f "tests/$1" "$2" </dev/null >/dev/null 2>&1; }
 
 echo "== control: the unmutated chart passes every covering suite"
-for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml; do
+for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml ha_test.yaml selfinit_statefulset_test.yaml selfinit_csr_test.yaml; do
   suite "$s" "$base" || { echo "FAIL control: $s"; exit 1; }
 done
 echo "ok"
@@ -119,6 +119,19 @@ mutate "csr: the status job reads the ConfigMap" $CT templates/status-cronjob.ya
               configMap:' '{{- if false }}
               configMap:'
 mutate "csr: policy name length is checked" $CR $H '.Release.Namespace)) 63 -}}' '.Release.Namespace)) 6300 -}}'
+
+# ready means open, and what depends on it
+mutate "ready: a sealed server is not"       ha_test.yaml templates/statefulset.yaml 'sealedcode=503&uninitcode=200' 'sealedcode=200&uninitcode=200'
+mutate "ready: one not initialised yet is"   ha_test.yaml templates/statefulset.yaml 'sealedcode=503&uninitcode=200' 'sealedcode=503&uninitcode=503'
+mutate "alive: a sealed server is"           ha_test.yaml templates/statefulset.yaml 'livenessProbe:
+            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=200' 'livenessProbe:
+            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=503'
+mutate "started: a sealed server is"         selfinit_statefulset_test.yaml templates/statefulset.yaml 'startupProbe:
+            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=200' 'startupProbe:
+            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=503'
+mutate "ready: a sealed server keeps its name" ha_test.yaml templates/services.yaml 'publishNotReadyAddresses: true' 'publishNotReadyAddresses: false'
+mutate "budget: a sealed server may be evicted" ha_test.yaml templates/pdb.yaml 'unhealthyPodEvictionPolicy: AlwaysAllow' 'unhealthyPodEvictionPolicy: IfHealthyBudget'
+mutate "selfInit and csr: phase 1 writes no mark" selfinit_csr_test.yaml templates/mark-job.yaml '{{- if not (include "openbao.csrOnly" .) }}' '{{- if true }}'
 
 # the scripts: hack/test-csr.sh must fail when a rule of a script is disabled
 csr_scripts="$here/helm/openbao/files/csr"

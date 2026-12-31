@@ -1,0 +1,10 @@
+# CI fixture: self-initialisation together with the certificate request, phase 1. Only the request renders; the unit tests add
+# the certificate for phase 2.
+tls: {certManager: {issuerRef: {name: platform-ca}}}
+init: {enabled: false}
+selfInit: {enabled: true}
+unseal:
+  mode: kmip
+  kmip:
+    clientSecretRef: {name: kmip-client}
+    csr: {enabled: true}

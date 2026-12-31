@@ -47,10 +47,24 @@ tests:
     template: templates/statefulset.yaml
     asserts:
       - contains: {path: spec.template.spec.volumes, content: {name: tls, secret: {secretName: openbao-tls, defaultMode: 288}}}
-  - it: ready means the process answers whatever the seal state
+  - it: a sealed server is not ready, one that is not initialised yet is
     template: templates/statefulset.yaml
     asserts:
-      - matchRegex: {path: 'spec.template.spec.containers[0].readinessProbe.httpGet.path', pattern: 'sealedcode=200&uninitcode=200'}
+      - equal: {path: 'spec.template.spec.containers[0].readinessProbe.httpGet.path', value: "/v1/sys/health?standbyok=true&sealedcode=503&uninitcode=200"}
+  - it: a sealed server is never restarted for being sealed
+    template: templates/statefulset.yaml
+    asserts:
+      - equal: {path: 'spec.template.spec.containers[0].livenessProbe.httpGet.path', value: "/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200"}
+  - it: peers and jobs reach a server that is not ready by its pod name
+    template: templates/services.yaml
+    documentIndex: 0
+    asserts:
+      - equal: {path: spec.clusterIP, value: None}
+      - equal: {path: spec.publishNotReadyAddresses, value: true}
+  - it: a sealed server never holds up a node drain
+    template: templates/pdb.yaml
+    asserts:
+      - equal: {path: spec.unhealthyPodEvictionPolicy, value: AlwaysAllow}
   - it: the client service keeps traffic off sealed nodes; the active service selects the active node
     template: templates/services.yaml
     documentIndex: 1

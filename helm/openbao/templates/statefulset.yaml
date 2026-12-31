@@ -130,11 +130,13 @@ spec:
           ports:
             - {name: https, containerPort: 8200}
             - {name: https-internal, containerPort: 8201}
-          # Ready means "the process answers", whatever the seal state: a sealed or not yet initialised node
-          # must not block `helm install --wait`, and the init job reaches nodes by pod name. Traffic is kept
-          # off sealed nodes by the openbao-sealed label selector of the client Service, not by readiness.
+          # Ready means "open", with one exception: a server that is not initialised yet is ready too, because the init Job is
+          # a post-install hook and `helm install --wait` would otherwise wait for it forever. A sealed server is NOT ready:
+          # a rolling update then stops at the first pod that does not open, and the PodDisruptionBudget counts it as down.
+          # Peers and the chart's jobs still reach a sealed server by its pod name (the internal Service publishes not ready
+          # addresses). Sealed is no reason to restart a server, so the startup and liveness probes accept it.
           readinessProbe:
-            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200", port: 8200, scheme: HTTPS}
+            httpGet: {path: "/v1/sys/health?standbyok=true&sealedcode=503&uninitcode=200", port: 8200, scheme: HTTPS}
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3

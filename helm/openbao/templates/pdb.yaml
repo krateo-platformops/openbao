@@ -8,6 +8,8 @@ metadata:
   labels: {{- include "openbao.labels" . | nindent 4 }}
 spec:
   maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  # a sealed server is not ready and serves nobody: it may always be evicted, so it never holds up a node drain
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels: {{- include "openbao.serverSelector" . | nindent 6 }}
 {{- end }}
