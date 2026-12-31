@@ -96,8 +96,8 @@ helm_test() {
 }
 # probe_login NS AUDIENCE(empty: the default token): the probe's consumer signs in with a token for that audience; the answer is in login.out
 probe_login() {
-  local jwt a=(); [ -z "$2" ] || a=(--audience="$2")
-  jwt=$(kubectl create token openbao-conformance-consumer -n "$1" --duration=10m "${a[@]}") || return 1
+  local jwt opt=(); [ -z "$2" ] || opt=(--audience="$2")
+  jwt=$(kubectl create token openbao-conformance-consumer -n "$1" --duration=10m "${opt[@]}") || return 1
   bao0 "$1" openbao-0 bao write -field=token auth/kubernetes/login role=consumer-conformance-probe jwt="$jwt" > "$WORK/login.token" 2> "$WORK/login.err"
 }
 login_refused() { probe_login "$1" "$2" && return 1; grep -Eq 'permission denied|invalid audience' "$WORK/login.err" && return 0; cat "$WORK/login.err"; return 1; }
