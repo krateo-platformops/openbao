@@ -72,29 +72,35 @@ spec:
           {{- if .Values.selfInit.enabled }}
           # Only pod 0 may initialise, and only when it is certain that no store exists anywhere:
           #  - every peer must ANSWER and say "not initialised"; no answer means wait (a peer that does not answer yet may hold
-          #    the store), never initialise. A peer that holds a store means: join it.
+          #    the store), never initialise.
           #  - a mark (ConfigMap written once after the first success) together with an empty own volume and no initialised
           #    peer means the data is gone: refuse, do not start a second store.
+          # Waiting is only needed as long as initialising is possible. Otherwise a restart of pod 0 while another server is down
+          # for long would leave the store without quorum. So two things end the wait, and both start WITHOUT the stanza:
+          #  - one peer that holds a store: join it, whatever the others say.
+          #  - a mark together with an own volume that has data: this store was complete before, no peer needs to be asked.
           command: [sh, -c]
           args:
             - |
               extra=""
               if [ "${POD_NAME##*-}" = "0" ]; then
                 peers="{{ range $i := untilStep 1 (int .Values.replicas) 1 }}{{ if $i }} {{ end }}{{ include "openbao.podAddr" (list $ $i) }}{{ end }}"
+                held=""
                 while :; do
-                  missing=""; held=""
+                  if [ -n "$(ls /openbao/mark 2>/dev/null)" ] && [ -f /openbao/data/vault.db ]; then break; fi
+                  missing=""
                   for peer in $peers; do
-                    out=$(bao status -address="$peer" -ca-cert=/openbao/tls/ca.crt -format=json 2>/dev/null || true)
-                    if printf '%s' "$out" | grep -q '"initialized": *true'; then held="$held $peer"
+                    out=$(BAO_CLIENT_TIMEOUT=10s BAO_MAX_RETRIES=0 bao status -address="$peer" -ca-cert=/openbao/tls/ca.crt -format=json 2>/dev/null || true)
+                    if printf '%s' "$out" | grep -q '"initialized": *true'; then held=$peer; break
                     elif printf '%s' "$out" | grep -q '"initialized": *false'; then :
                     else missing="$missing $peer"; fi
                   done
-                  [ -z "$missing" ] && break
+                  if [ -n "$held" ] || [ -z "$missing" ]; then break; fi
                   echo "self-initialisation: waiting, no answer yet from:$missing (not initialising while a peer may hold the store)"
                   sleep 5
                 done
                 if [ -n "$held" ]; then
-                  echo "self-initialisation: a peer already holds the store ($held ): joining it, not initialising"
+                  echo "self-initialisation: a peer already holds the store ($held): joining it, not initialising"
                 elif [ -n "$(ls /openbao/mark 2>/dev/null)" ]; then  # the mark exists, whichever key it carries
                   if [ ! -f /openbao/data/vault.db ]; then
                     echo "This key store was initialised before, but its storage is empty. Restore it from a snapshot. To start a new, empty store on purpose, delete the ConfigMap {{ include "openbao.initMark" . }} first." >&2

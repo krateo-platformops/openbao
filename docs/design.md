@@ -284,7 +284,10 @@ request: as a request it makes the first unseal fail.
 
 Pod 0 alone carries the stanza (a separate config file chosen by the server command): with a parallel pod start each pod
 otherwise initialised its own store. Pod 0 reads the peers' `bao status` first. It initialises only if every peer answered "not
-initialised"; no answer is a reason to wait, never a decision. A lasting mark (a ConfigMap written after the first success,
+initialised"; no answer is a reason to wait, never a decision. The wait ends early in two cases, and in both pod 0 starts without
+the stanza, so neither can create a second store: one peer says that it holds a store, or the mark exists and pod 0's own volume has
+data. Without them a restart of pod 0 while another server is down for long would wait for that server and leave the store without
+quorum. A lasting mark (a ConfigMap written after the first success,
 mounted optionally) turns "own volume empty and no peer holds a store" into a refusal, because that state is the loss of the
 store, not a first install. The design takes the refusal over a silent second store: a second store would have a new signing
 key and would make the first one's records unverifiable with the new key.

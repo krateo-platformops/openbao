@@ -43,6 +43,9 @@ helm unittest "$c" </dev/null
 echo "== the audit signer example fits krateo-audit-worm"
 sh "$here/hack/test-audit-example.sh"
 
+echo "== when pod 0 may initialise, waits, joins or refuses"
+sh "$here/hack/test-selfinit-start.sh"
+
 echo "== KMIP certificate request scripts"
 sh "$here/hack/test-csr.sh"
 

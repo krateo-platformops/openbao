@@ -170,7 +170,8 @@ without auto-unseal.
   and JWTs as `hmac-sha256:` values, so a use of the administration role or of a repair role shows up in the log stream.
 * **Only pod 0 initialises, and only when it is sure.** It starts the stanza only when every other peer has answered "not
   initialised". A peer that does not answer (not started, name not resolved) means pod 0 waits and says which one
-  (`self-initialisation: waiting, no answer yet from: ...`). A peer that holds a store means pod 0 joins it.
+  (`self-initialisation: waiting, no answer yet from: ...`). It waits only while initialising is possible: one peer that holds a
+  store is enough to join it, and with the mark (below) and data on its own volume pod 0 starts at once, whatever the peers say.
 * **A mark that the release was initialised once.** After the first success a hook Job writes the ConfigMap
   `<release>-initialised`. If the mark exists and pod 0 finds its own volume empty and no peer holding a store, pod 0
   refuses to start with: "This key store was initialised before, but its storage is empty. Restore it from a snapshot." To start
