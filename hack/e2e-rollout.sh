@@ -27,6 +27,7 @@ PREVIOUS_VERSION=${PREVIOUS_VERSION:-0.2.1}
 AUDIT_WORM_VERSION=${AUDIT_WORM_VERSION:-0.2.11}
 STEPS=${STEPS:-upgrade selfinit refused away drain closed shamir}
 HOLD=${HOLD:-150}   # seconds a stopped rollout is watched
+SETTLE=${SETTLE:-600}   # seconds a step waits for the rollout of the step before (the kubelet's longest restart pause is 5 minutes)
 NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_C=krateo-system   # NS_C: where the example's consumers live
 EXAMPLE="$here/examples/audit-checkpoint-signer.yaml"
 KEY=audit-checkpoint; HEAD=secret/data/audit-worm/head
@@ -70,10 +71,50 @@ sealed_by_name() { bao0 "$1" "openbao-$2" bao status -address="https://openbao-$
 # status_line NS: one run of the chart's status Job; prints the line the alert reads
 status_line() {
   kubectl delete job e2e-status -n "$1" --ignore-not-found >/dev/null
-  kubectl create job e2e-status --from=cronjob/openbao-status -n "$1" >/dev/null
-  has_line() { kubectl logs -n "$1" job/e2e-status --all-containers 2>/dev/null | grep -q '"msg":"openbao status"'; }
-  retry 180 has_line "$1" || return 1
-  kubectl logs -n "$1" job/e2e-status --all-containers 2>/dev/null | grep '"msg":"openbao status"'
+  # without its owner: the CronJob's history limit would remove this Job as soon as a scheduled run ends
+  kubectl create job e2e-status --from=cronjob/openbao-status -n "$1" --dry-run=client -o json | jq 'del(.metadata.ownerReferences)' | kubectl create -n "$1" -f - >/dev/null || return 1
+  # into a file first: `kubectl logs | grep -q` fails under pipefail when it matches, and while a later container still waits
+  has_line() { kubectl logs -n "$1" job/e2e-status -c collect > "$WORK/status.log" 2>/dev/null; grep -q '"msg":"openbao status"' "$WORK/status.log"; }
+  retry 180 has_line "$1" || { kubectl describe pod -n "$1" -l job-name=e2e-status | tail -n 25 >&2; cat "$WORK/status.log" >&2; return 1; }
+  grep '"msg":"openbao status"' "$WORK/status.log"
+}
+# settled STEP NS: control before a step: the last rollout is finished, all servers are open and they sign. A step that broke off
+# may have left a rollout behind that would restart servers in the middle of this one. A rollout that never finishes is a FAIL here.
+settled() {
+  kubectl rollout status statefulset/openbao -n "$2" --timeout="${SETTLE}s" >/dev/null || { server_state "$2" | sed "s/^/[$1, not settled] /"; fail "$1: control: the rollout of the step before did not finish within $SETTLE s"; }
+  retry 300 all_unsealed "$2" || fail "$1: control: not all servers are open before the test"
+  retry 120 has_active "$2" || fail "$1: control: no active server before the test"
+  retry 60 signs "$2" "$WORK/i.pem" || fail "$1: control: no signature before the test"
+}
+# helm_test NS: the chart's own test; the consumer must sign and the outsider must be refused. Prints what its pods said.
+helm_test() {
+  local rc=0 p; helm test openbao -n "$1" --timeout 5m > "$WORK/helm-test.out" 2>&1 || rc=$?
+  for p in consumer outsider; do kubectl logs -n "$1" "openbao-conformance-$p" 2>&1 | sed "s/^/[helm test $p] /" || true; done > "$WORK/helm-test.log"
+  cat "$WORK/helm-test.log"
+  [ "$rc" -eq 0 ] && grep -q 'PASS: sign and verify round trip' "$WORK/helm-test.log" && grep -q 'PASS: the non-consumer ServiceAccount was refused' "$WORK/helm-test.log" && return 0
+  tail -n 5 "$WORK/helm-test.out"; return 1
+}
+# probe_login NS AUDIENCE(empty: the default token): the probe's consumer signs in with a token for that audience; the answer is in login.out
+probe_login() {
+  local jwt a=(); [ -z "$2" ] || a=(--audience="$2")
+  jwt=$(kubectl create token openbao-conformance-consumer -n "$1" --duration=10m "${a[@]}") || return 1
+  bao0 "$1" openbao-0 bao write -field=token auth/kubernetes/login role=consumer-conformance-probe jwt="$jwt" > "$WORK/login.token" 2> "$WORK/login.err"
+}
+login_refused() { probe_login "$1" "$2" && return 1; grep -Eq 'permission denied|invalid audience' "$WORK/login.err" && return 0; cat "$WORK/login.err"; return 1; }
+# probe_pod_refused NS AUDIENCE: the chart's own consumer pod, with nothing changed but its name and the audience of its token, must be refused
+probe_pod_refused() {
+  kubectl delete pod e2e-probe-audience -n "$1" --ignore-not-found --wait=true >/dev/null
+  helm get hooks openbao -n "$1" > "$WORK/hooks.yaml" || return 1
+  kubectl create --dry-run=client -o json -n "$1" -f "$WORK/hooks.yaml" | jq -s --arg a "$2" '
+    [.[] | if .kind == "List" then .items[] else . end] | map(select(.kind == "Pod" and .metadata.name == "openbao-conformance-consumer")) | first
+    | .metadata.name = "e2e-probe-audience" | del(.metadata.annotations)
+    | (.spec.volumes[] | select(.name == "consumer-token") | .projected.sources[0].serviceAccountToken.audience) = $a' > "$WORK/probe.json" || return 1
+  [ "$(jq -r '[.spec.volumes[].projected.sources[0].serviceAccountToken.audience // empty] | join(",")' "$WORK/probe.json")" = "$2" ] || { echo "the probe pod has no token for an audience to change"; return 1; }
+  kubectl create -n "$1" -f "$WORK/probe.json" >/dev/null || return 1
+  probe_ended() { case "$(kubectl get pod e2e-probe-audience -n "$1" -o jsonpath='{.status.phase}')" in Failed|Succeeded) return 0;; esac; return 1; }
+  retry 120 probe_ended "$1" || return 1
+  kubectl logs -n "$1" e2e-probe-audience > "$WORK/probe.log" 2>&1; sed 's/^/[probe, wrong audience] /' "$WORK/probe.log"
+  [ "$(kubectl get pod e2e-probe-audience -n "$1" -o jsonpath='{.status.phase}')" = Failed ] && grep -q 'FAIL: the consumer could not log in' "$WORK/probe.log" && grep -Eq 'permission denied|invalid audience' "$WORK/probe.log"
 }
 # evict NS N: asks for the eviction of a server (dry run) and prints the answer
 evict() {
@@ -189,7 +230,7 @@ step_upgrade() {
   helm upgrade openbao "$CHART" -n "$NS_U" -f "$WORK/values-u.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "upgrade: the second update"
   retry 120 all_unsealed "$NS_U" || fail "upgrade: not all servers are open after the second update"
   signs "$NS_U" "$WORK/u.pem" || fail "upgrade: no valid signature after the second update"
-  helm test openbao -n "$NS_U" --timeout 5m >/dev/null || fail "upgrade: helm test"
+  helm_test "$NS_U" || fail "upgrade: helm test"
   helm uninstall openbao -n "$NS_U" --wait >/dev/null   # makes room for the other releases
 }
 
@@ -227,6 +268,10 @@ EOF
   kubectl get cm openbao-init-output -n "$NS_I" >/dev/null 2>&1 && fail "selfinit: an output of a manual initialisation exists"
   [ "$(kubectl get secret kmip-client -n "$NS_I" -o json | jq -c '.data | keys')" = '["tls.key"]' ] || fail "selfinit: the Secret does not hold exactly the private key"
   log "selfinit: one store, three voters, one mark, no recovery parts"
+  probe_login "$NS_I" audit-worm-sign || fail "selfinit: the probe's consumer cannot sign in with a token for the declared audience: $(cat "$WORK/login.err")"
+  login_refused "$NS_I" another-audience || fail "selfinit: the server does not check the audience: a token for another one was not refused"
+  login_refused "$NS_I" "" || fail "selfinit: the server does not check the audience: the default token was not refused"
+  rm -f "$WORK/login.token"; log "selfinit: the probe's consumer: declared audience accepted, another one and the default token refused"
 
   log "selfinit: the released chart krateo-audit-worm $AUDIT_WORM_VERSION with the names of the example: its own steps against this store"
   helm pull oci://ghcr.io/krateo-platformops/charts/krateo-audit-worm --version "$AUDIT_WORM_VERSION" -d "$WORK" >/dev/null 2>&1 || fail "selfinit: krateo-audit-worm $AUDIT_WORM_VERSION cannot be pulled"
@@ -285,13 +330,14 @@ EOF
   refused bao_as "$NS_I" "$verify" write "transit/sign/$KEY/sha2-256" input="$MSG" || fail "selfinit: the verify role was not refused to sign"
   refused bao_as "$NS_I" "$verify" kv put -mount=secret audit-worm/head seq=2 || fail "selfinit: the verify role was not refused to write the head record"
   refused bao_as "$NS_I" "$seal" write -f "transit/keys/$KEY/rotate" || fail "selfinit: the seal role was not refused to rotate the key"
-  helm test openbao -n "$NS_I" --timeout 5m >/dev/null || fail "selfinit: helm test"
+  helm_test "$NS_I" || fail "selfinit: helm test"
+  probe_pod_refused "$NS_I" another-audience || fail "selfinit: helm test's own pod with a token for another audience was not refused"
 }
 
 # stopped_rollout NAME BREAK REPAIR: a rolling restart while no server can get its seal key
 stopped_rollout() {
   local name=$1 broken=$2 repair=$3 ns=$NS_I u0 u1 u2 c m=0 end i out
-  signs "$ns" "$WORK/i.pem" || fail "$name: control: no signature before the test"
+  settled "$name" "$ns"
   retry 60 evictable "$ns" 0 || fail "$name: control: with all servers open the eviction of one is refused: $(evict "$ns" 0)"
   u0=$(uid "$ns" 0); u1=$(uid "$ns" 1); u2=$(uid "$ns" 2)
   # whatever happens below, the key comes back for the next step
@@ -338,7 +384,7 @@ step_away() { stopped_rollout away service_down service_up; }
 sealed_answer() { [ "$(bao0 "$1" "openbao-$2" bao status -format=json 2>/dev/null | jq -r .sealed)" = true ]; }
 step_drain() {
   local i ns=$NS_I node u0 out rc=0
-  signs "$ns" "$WORK/i.pem" || fail "drain: control: no signature before the test"
+  settled drain "$ns"
   retry 60 evictable "$ns" 0 || fail "drain: control: with all servers open the eviction of one is refused: $(evict "$ns" 0)"
   node=$(kubectl get pod openbao-0 -n "$ns" -o jsonpath='{.spec.nodeName}'); u0=$(uid "$ns" 0)
   # shellcheck disable=SC2064
@@ -363,6 +409,7 @@ step_drain() {
 
 step_closed() {
   local i ns=$NS_I
+  settled closed "$ns"
   trap 'seal_key active >/dev/null 2>&1 || true' EXIT
   seal_key refused
   kubectl delete pod -n "$ns" -l app.kubernetes.io/component=server --wait=true >/dev/null
