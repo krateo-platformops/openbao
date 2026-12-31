@@ -352,6 +352,12 @@ EOF
   probe_pod_refused "$NS_I" another-audience || fail "selfinit: helm test's own pod with a token for another audience was not refused"
 }
 
+# silence NS: how a connection to the key service ends, seen from openbao-1: answers, refused (an error at once) or dropped (no answer in 5 s)
+silence() {
+  local t rc=0; t=$(date +%s)
+  kubectl exec -n "$1" openbao-1 -c openbao -- sh -c "timeout 5 nc -w 10 pykmip.$NS_K.svc 5696 </dev/null" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then echo answers; elif [ $(($(date +%s) - t)) -ge 5 ]; then echo dropped; else echo refused; fi
+}
 # ha_log NS: what the servers say about leadership and the key service
 ha_log() { local i; for i in 0 1 2; do kubectl logs -n "$1" "openbao-$i" -c openbao --timestamps=false 2>/dev/null | grep -v '"auth":' | grep -E 'acquired lock|active operation|post-unseal (setup|upgrade)|leadership|election|entering|stepping|autoseal' | tail -n 25 | cut -c1-260 | sed "s/^/[openbao-$i] /" || true; done; }
 # stopped_rollout NAME BREAK REPAIR ACTIVE: with openbao-ACTIVE as the active server, a rolling restart while no server can get its seal key
@@ -364,7 +370,10 @@ stopped_rollout() {
   # whatever happens below, the key comes back for the next step
   # shellcheck disable=SC2064
   trap "kill \$SAMPLER 2>/dev/null || true; $repair >/dev/null 2>&1 || true" EXIT
+  [ "$(silence "$ns")" = answers ] || fail "$name: control: the key service cannot be reached before the test"
   $broken
+  out=$(silence "$ns"); log "$name: a connection to the key service: $out"
+  [ "$name" != takeover ] || [ "$out" = dropped ] || fail "$name: control: the key service is not silent, this step would not test what it says"
   begin=$SECONDS; : > "$WORK/signs.$name"; sign_sampler "$ns" "$WORK/i.pem" "$WORK/signs.$name" & SAMPLER=$!
   kubectl rollout restart statefulset/openbao -n "$ns"
   new2() { local u; u=$(uid "$ns" 2); [ -n "$u" ] && [ "$u" != "$u2" ]; }
