@@ -9,7 +9,8 @@
 #   refused   a rolling restart, the active server first, while the key service answers but refuses the seal key: it stops at the
 #             first server, the two others stay open and sign, evictions are refused; with the key back it finishes with no human
 #   away      the same while the key service does not answer at all, a standby first
-#   takeover  as "away", but the active server is restarted first, so another one has to take over without the key service
+#   takeover  as "away", but the active server is restarted first, so another one has to take over without the key service. Signing
+#             may pause (a known limit, docs/design.md "Readiness"): at most TAKEOVER_LIMIT, and it must come back by itself
 #   drain     two servers sealed: a node drain does not take away the last open one, and may take the sealed ones
 #   closed    all three servers sealed: none is ready, none holds up a node drain, all open again when the key is back
 #   restart   openbao-2 is gone for long and openbao-0 restarts: it opens without waiting for openbao-2, and the store signs
@@ -33,6 +34,7 @@ PREVIOUS_VERSION=${PREVIOUS_VERSION:-0.2.1}
 AUDIT_WORM_VERSION=${AUDIT_WORM_VERSION:-0.2.11}
 STEPS=${STEPS:-upgrade selfinit refused away takeover drain closed restart emptied first shamir}
 HOLD=${HOLD:-150}   # seconds a stopped rollout is watched
+TAKEOVER_LIMIT=${TAKEOVER_LIMIT:-180}   # seconds; the documented pause is about two minutes
 SETTLE=${SETTLE:-600}   # seconds a step waits for the rollout of the step before (the kubelet's longest restart pause is 5 minutes)
 NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_F=bao-first; NS_C=krateo-system   # NS_C: where the example's consumers live
 EXAMPLE="$here/examples/audit-checkpoint-signer.yaml"
@@ -138,12 +140,15 @@ watch_end() { kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || tr
 # answer NS N: open, sealed, or no-answer (gone, not started, or hanging)
 answer() { case "$(CALL_LIMIT=5s bao0 "$1" "openbao-$2" bao status -format=json 2>/dev/null | jq -r 'if .initialized and .sealed == false then "open" elif .sealed then "sealed" else "" end' 2>/dev/null)" in open) echo open;; sealed) echo sealed;; *) echo no-answer;; esac; }
 active_server() { kubectl get pod -n "$1" -l openbao-active=true -o jsonpath='{.items[*].metadata.name}'; }
-# make_active STEP NS N: restarts the active server until openbao-N is the active one; the key service must be there
+# make_active STEP NS N: restarts the two others until openbao-N is the active server; the key service must be there. Both at once:
+# a leader that stops hands over to the first up-to-date voter in the member list, so restarting only the leader can go back and
+# forth between two servers for ever.
 make_active() {
-  local k a
+  local k a i others=()
+  for i in 0 1 2; do [ "$i" = "$3" ] || others+=("openbao-$i"); done
   for k in $(seq 1 15); do
     a=$(active_server "$2"); [ "$a" != "openbao-$3" ] || { log "$1: openbao-$3 is the active server (after $((k - 1)) restarts)"; return 0; }
-    kubectl delete pod "${a:-openbao-0}" -n "$2" --wait=true >/dev/null; settled "$1" "$2"
+    kubectl delete pod "${others[@]}" -n "$2" --wait=true >/dev/null; settled "$1" "$2"
   done
   fail "$1: control: openbao-$3 did not become the active server"
 }
@@ -402,11 +407,17 @@ stopped_rollout() {
   log "$name: longest time without a signature: $gap s of $((SECONDS - begin)) s, $(grep -c ok "$WORK/signs.$name" || true) signatures"
   server_state "$ns" | sed "s/^/[$name] /"
   is_open "$ns" 2 && fail "$name: control: openbao-2 is open although it cannot get its seal key"
+  [ "$name" != takeover ] || [ "$gap" -le "$TAKEOVER_LIMIT" ] || { ha_log "$ns"; fail "$name: signing paused for $gap s, longer than the documented limit ($TAKEOVER_LIMIT s)"; }
   if [ "$m" -ne 1 ]; then
     if [ "$sealed" = 1 ] || [ "$(uid "$ns" 0) $(uid "$ns" 1)" != "$u0 $u1" ]; then fail "$name: the rollout went on: $m of 3 servers were closed at the same time"; fi
-    ha_log "$ns"; fail "$name: the rollout stands, but $m of 3 servers did not answer as open at the same time; longest time without a signature: $gap s"
+    ha_log "$ns"
+    # the pause of a takeover: nobody has touched anything and the key service is still away; that both are open again is checked below
+    if [ "$name" = takeover ]; then log "$name: signing paused for $gap s and came back by itself (limit $TAKEOVER_LIMIT s)"
+    else fail "$name: the rollout stands, but $m of 3 servers did not answer as open at the same time; longest time without a signature: $gap s"; fi
   fi
   [ "$(uid "$ns" 0) $(uid "$ns" 1)" = "$u0 $u1" ] || fail "$name: the rollout went on: openbao-0 or openbao-1 was restarted"
+  is_open "$ns" 0 && is_open "$ns" 1 || fail "$name: openbao-0 and openbao-1 are not both open"
+  if [ "$name" = takeover ]; then case "$(active_server "$ns")" in openbao-0|openbao-1) ;; *) fail "$name: control: no other server took over: '$(active_server "$ns")'";; esac; fi
   ready "$ns" 2 && fail "$name: openbao-2 is closed and says it is ready"
   log "$name: after $hold s the rollout still stands at openbao-2, two servers are open"
   signs "$ns" "$WORK/i.pem" || fail "$name: the two open servers do not sign"
