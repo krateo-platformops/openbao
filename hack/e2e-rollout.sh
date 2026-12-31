@@ -6,15 +6,16 @@
 #             again: same key, one server down at a time
 #   selfinit  selfInit together with unseal.kmip.csr, in two phases; the store then serves examples/audit-checkpoint-signer.yaml,
 #             asked by the steps of the released chart krateo-audit-worm
-#   refused   a rolling restart while the key service answers but refuses the seal key: it stops at the first server, the two
-#             others stay open and sign, evictions are refused; with the key back it finishes with no human
-#   away      the same while the key service does not answer at all
+#   refused   a rolling restart, the active server first, while the key service answers but refuses the seal key: it stops at the
+#             first server, the two others stay open and sign, evictions are refused; with the key back it finishes with no human
+#   away      the same while the key service does not answer at all, a standby first
+#   takeover  as "away", but the active server is restarted first, so another one has to take over without the key service
 #   drain     two servers sealed: a node drain does not take away the last open one, and may take the sealed ones
 #   closed    all three servers sealed: none is ready, none holds up a node drain, all open again when the key is back
 #   shamir    first installation with --wait, restore of a snapshot and new shares, with sealed servers opened by hand through their
 #             internal names; a rolling restart waits at each server until it is unsealed
 #
-# STEPS="selfinit refused" runs some of them ("refused", "away", "drain" and "closed" need "selfinit"). CHART=<dir> tests another chart tree.
+# STEPS="selfinit refused" runs some of them ("refused", "away", "takeover", "drain" and "closed" need "selfinit"). CHART=<dir> tests another chart tree.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,7 +26,7 @@ export GNUPGHOME="$WORK/gnupg"; mkdir -m 700 "$GNUPGHOME"
 . "$here/hack/e2e-lib.sh"
 PREVIOUS_VERSION=${PREVIOUS_VERSION:-0.2.1}
 AUDIT_WORM_VERSION=${AUDIT_WORM_VERSION:-0.2.11}
-STEPS=${STEPS:-upgrade selfinit refused away drain closed shamir}
+STEPS=${STEPS:-upgrade selfinit refused away takeover drain closed shamir}
 HOLD=${HOLD:-150}   # seconds a stopped rollout is watched
 SETTLE=${SETTLE:-600}   # seconds a step waits for the rollout of the step before (the kubelet's longest restart pause is 5 minutes)
 NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_C=krateo-system   # NS_C: where the example's consumers live
@@ -33,7 +34,8 @@ EXAMPLE="$here/examples/audit-checkpoint-signer.yaml"
 KEY=audit-checkpoint; HEAD=secret/data/audit-worm/head
 
 # ---------------------------------------------------------------- helpers
-bao0() { local ns=$1 pod=$2; shift 2; kubectl exec -n "$ns" "$pod" -c openbao -- "$@" </dev/null; }
+# CALL_LIMIT (for the samplers): the client gives up after that time, so that a server that hangs is seen as one that does not answer
+bao0() { local ns=$1 pod=$2; shift 2; kubectl exec -n "$ns" "$pod" -c openbao -- ${CALL_LIMIT:+env "BAO_CLIENT_TIMEOUT=$CALL_LIMIT" BAO_MAX_RETRIES=0} "$@" </dev/null; }
 uid() { kubectl get pod "openbao-$2" -n "$1" -o jsonpath='{.metadata.uid}' 2>/dev/null || true; }
 ready() { [ "$(kubectl get pod "openbao-$2" -n "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
 is_open() { bao0 "$1" "openbao-$2" bao status -format=json 2>/dev/null | jq -e '.initialized == true and .sealed == false' >/dev/null 2>&1; }
@@ -59,8 +61,8 @@ MSG=$(printf 'e2e head' | base64)
 signs() {
   local t sig; t=$(consumer_token "$1" krateo-audit-worm-seal consumer-audit-seal audit-worm-sign) || return 1
   sig=$(bao_as "$1" "$t" write -field=signature "transit/sign/$KEY/sha2-256" input="$MSG" marshaling_algorithm=asn1 key_version=1) || return 1
-  printf '%s' "$sig" | cut -d: -f3 | base64 -d > "$WORK/sig.der"
-  printf 'e2e head' | openssl dgst -sha256 -verify "$2" -signature "$WORK/sig.der" >/dev/null
+  printf '%s' "$sig" | cut -d: -f3 | base64 -d > "${SIG:-$WORK/sig.der}"
+  printf 'e2e head' | openssl dgst -sha256 -verify "$2" -signature "${SIG:-$WORK/sig.der}" >/dev/null
 }
 public_key() { # NS
   local t; t=$(consumer_token "$1" krateo-audit-worm-seal consumer-audit-seal audit-worm-sign) || return 1
@@ -128,6 +130,22 @@ watch_closed() { local m=0 c; echo 0 > "$2"; while :; do c=$(closed_count "$1");
 watch_start() { watch_closed "$1" "$WORK/closed" & WATCH=$!; trap 'kill "$WATCH" 2>/dev/null || true; seal_key active >/dev/null 2>&1 || true' EXIT; }
 watch_end() { kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || true; cat "$WORK/closed"; }
 
+# answer NS N: open, sealed, or no-answer (gone, not started, or hanging)
+answer() { case "$(CALL_LIMIT=5s bao0 "$1" "openbao-$2" bao status -format=json 2>/dev/null | jq -r 'if .initialized and .sealed == false then "open" elif .sealed then "sealed" else "" end' 2>/dev/null)" in open) echo open;; sealed) echo sealed;; *) echo no-answer;; esac; }
+active_server() { kubectl get pod -n "$1" -l openbao-active=true -o jsonpath='{.items[*].metadata.name}'; }
+# make_active STEP NS N: restarts the active server until openbao-N is the active one; the key service must be there
+make_active() {
+  local k a
+  for k in $(seq 1 15); do
+    a=$(active_server "$2"); [ "$a" != "openbao-$3" ] || { log "$1: openbao-$3 is the active server (after $((k - 1)) restarts)"; return 0; }
+    kubectl delete pod "${a:-openbao-0}" -n "$2" --wait=true >/dev/null; settled "$1" "$2"
+  done
+  fail "$1: control: openbao-$3 did not become the active server"
+}
+# sign_sampler NS PEM FILE: one line per attempt, "<seconds> ok|no", until killed
+sign_sampler() { SIG="$WORK/sampler.der"; CALL_LIMIT=5s; while :; do if signs "$1" "$2" 2>/dev/null; then echo "$SECONDS ok"; else echo "$SECONDS no"; fi >> "$3"; sleep 1; done; }
+# longest_gap FILE FROM TO: the longest time without a signature between two moments
+longest_gap() { awk -v l="$2" -v e="$3" 'BEGIN{m=0} $2=="ok" && $1>=l && $1<=e {if($1-l>m)m=$1-l; l=$1} END{if(e-l>m)m=e-l; print m}' "$1"; }
 # seal_key active|refused: the KMIP server goes on answering, but encrypts and decrypts nothing with a deactivated key
 seal_key() {
   local state=2; [ "$1" = active ] || state=3
@@ -334,27 +352,44 @@ EOF
   probe_pod_refused "$NS_I" another-audience || fail "selfinit: helm test's own pod with a token for another audience was not refused"
 }
 
-# stopped_rollout NAME BREAK REPAIR: a rolling restart while no server can get its seal key
+# ha_log NS: what the servers say about leadership and the key service
+ha_log() { local i; for i in 0 1 2; do kubectl logs -n "$1" "openbao-$i" -c openbao --timestamps=false 2>/dev/null | grep -v '"auth":' | grep -E 'acquired lock|active operation|post-unseal (setup|upgrade)|leadership|election|entering|stepping|autoseal' | tail -n 25 | cut -c1-260 | sed "s/^/[openbao-$i] /" || true; done; }
+# stopped_rollout NAME BREAK REPAIR ACTIVE: with openbao-ACTIVE as the active server, a rolling restart while no server can get its seal key
 stopped_rollout() {
-  local name=$1 broken=$2 repair=$3 ns=$NS_I u0 u1 u2 c m=0 end i out
+  local name=$1 broken=$2 repair=$3 first=$4 ns=$NS_I u0 u1 u2 c m=0 begin end i out line last="" gap hold=$HOLD sealed=0
   settled "$name" "$ns"
+  make_active "$name" "$ns" "$first"
   retry 60 evictable "$ns" 0 || fail "$name: control: with all servers open the eviction of one is refused: $(evict "$ns" 0)"
   u0=$(uid "$ns" 0); u1=$(uid "$ns" 1); u2=$(uid "$ns" 2)
   # whatever happens below, the key comes back for the next step
   # shellcheck disable=SC2064
-  trap "$repair >/dev/null 2>&1 || true" EXIT
+  trap "kill \$SAMPLER 2>/dev/null || true; $repair >/dev/null 2>&1 || true" EXIT
   $broken
+  begin=$SECONDS; : > "$WORK/signs.$name"; sign_sampler "$ns" "$WORK/i.pem" "$WORK/signs.$name" & SAMPLER=$!
   kubectl rollout restart statefulset/openbao -n "$ns"
   new2() { local u; u=$(uid "$ns" 2); [ -n "$u" ] && [ "$u" != "$u2" ]; }
   retry 180 new2 || fail "$name: the rollout did not restart openbao-2"
-  end=$((SECONDS + HOLD))
-  while [ $SECONDS -lt $end ]; do c=$(closed_count "$ns"); [ "$c" -le "$m" ] || m=$c; sleep 3; done
+  # a connection attempt without an answer ends after about two minutes: watch long enough to see what comes after it
+  [ "$name" != takeover ] || hold=$((HOLD * 2))
+  end=$((SECONDS + hold))
+  while [ $SECONDS -lt $end ]; do
+    line=""; c=0; for i in 0 1 2; do out=$(answer "$ns" "$i"); [ "$out" = open ] || c=$((c + 1)); [ "$i$out" != 0sealed ] && [ "$i$out" != 1sealed ] || sealed=1; line="$line openbao-$i=$out"; done
+    line="$line active=$(active_server "$ns")"; [ "$c" -le "$m" ] || m=$c
+    [ "$line" = "$last" ] || { log "$name, $((SECONDS - begin)) s:$line"; last=$line; }
+    sleep 2
+  done
+  kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true
+  gap=$(longest_gap "$WORK/signs.$name" "$begin" "$SECONDS")
+  log "$name: longest time without a signature: $gap s of $((SECONDS - begin)) s, $(grep -c ok "$WORK/signs.$name" || true) signatures"
   server_state "$ns" | sed "s/^/[$name] /"
   is_open "$ns" 2 && fail "$name: control: openbao-2 is open although it cannot get its seal key"
-  [ "$m" -eq 1 ] || fail "$name: the rollout went on: $m of 3 servers were closed at the same time"
+  if [ "$m" -ne 1 ]; then
+    if [ "$sealed" = 1 ] || [ "$(uid "$ns" 0) $(uid "$ns" 1)" != "$u0 $u1" ]; then fail "$name: the rollout went on: $m of 3 servers were closed at the same time"; fi
+    ha_log "$ns"; fail "$name: the rollout stands, but $m of 3 servers did not answer as open at the same time; longest time without a signature: $gap s"
+  fi
   [ "$(uid "$ns" 0) $(uid "$ns" 1)" = "$u0 $u1" ] || fail "$name: the rollout went on: openbao-0 or openbao-1 was restarted"
   ready "$ns" 2 && fail "$name: openbao-2 is closed and says it is ready"
-  log "$name: after $HOLD s the rollout still stands at openbao-2, two servers are open"
+  log "$name: after $hold s the rollout still stands at openbao-2, two servers are open"
   signs "$ns" "$WORK/i.pem" || fail "$name: the two open servers do not sign"
   retry 60 budget_refuses "$ns" 0 || fail "$name: an open server could be evicted: $(evict "$ns" 0)"
   out=$(kubectl get endpointslice -n "$ns" -l kubernetes.io/service-name=openbao-internal -o json | jq -r '[.items[].endpoints[] | select(.targetRef.name == "openbao-2" and .conditions.ready == true)] | length')
@@ -378,8 +413,9 @@ stopped_rollout() {
 }
 refuse_key() { seal_key refused; }; accept_key() { seal_key active; }
 service_down() { key_service down; }; service_up() { key_service up; }
-step_refused() { stopped_rollout refused refuse_key accept_key; }
-step_away() { stopped_rollout away service_down service_up; }
+step_refused() { stopped_rollout refused refuse_key accept_key 2; }
+step_away() { stopped_rollout away service_down service_up 1; }
+step_takeover() { stopped_rollout takeover service_down service_up 2; }
 
 sealed_answer() { [ "$(bao0 "$1" "openbao-$2" bao status -format=json 2>/dev/null | jq -r .sealed)" = true ]; }
 step_drain() {
