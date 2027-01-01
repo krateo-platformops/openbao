@@ -12,6 +12,10 @@ gets one more container and the right to read one CronJob.
 - **`storage.protectFromDeletion`** (default off): an admission policy refuses to delete the volume claims of this release and its namespace. It stays after `helm uninstall` and after switching it off, on purpose; the README says how an administrator removes it. While it is there, helm refuses the same release name in another namespace, which would be a new, empty store.
 - `hack/test-alerts.sh` evaluates the Alerts in a real ClickHouse, and `hack/e2e-rollout.sh` has the steps `backup`, `stopped`, `retained` and `phaseone`: a restore from the chart's own backup, a backup that stops, a store that comes back from kept volumes, and the way back to the first phase of the certificate request.
 
+### Changed
+
+- The messages and the README name the restore from a backup first when a self-initialisation did not complete, and deleting the volumes only for a store with which nothing has ever been signed or stored.
+
 ## 0.3.0
 
 ### Before you upgrade

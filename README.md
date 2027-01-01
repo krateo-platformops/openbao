@@ -288,21 +288,23 @@ outcomes:
 * **The store is complete**: nothing to do.
 * **Nothing was initialised** (killed in the first seconds): pod 0 crash-loops with "cluster already has state", the peers retry
   "failed to get raft challenge", and every pod's `bao status` says `Initialized false`. The mark Job fails with "the store is not
-  initialised". Nothing was stored anywhere. Delete the volumes of all pods of the release (`data-<release>-0`, `-1`, `-2`) and the
-  pods; the first start then runs again. Check `Initialized false` on every pod first.
+  initialised". If there is a backup of this store, restore it. Only if nothing has ever been signed or stored with this store, and every pod says
+  `Initialized false`: delete the volumes of all pods of the release (`data-<release>-0`, `-1`, `-2`) and the pods; the first start then runs again.
 * **The store is initialised but the `initialize` stanza stopped part way**: the pods open, but the administration role is refused
   and roles are missing. The post-install and post-upgrade mark Job detects it (its sign-in with the last request's role never
   works), fails and writes no mark. What it tells you to do depends on what is known about the store:
 
   | What exists | The Job says | What to do |
   |---|---|---|
-  | No mark, no `<release>-init-output` | the initialisation was interrupted | First install: nothing can have been stored. Remove the release, delete its volumes and install again |
+  | No mark, no `<release>-init-output` | the initialisation was interrupted | First: restore it from a backup. Only if nothing has ever been signed or stored with this store: remove the release, delete its volumes and install again |
   | The mark `<release>-initialised` | this store was complete before | Do **not** delete the volumes. Restore a snapshot or repair the sign-in |
-  | No mark, `<release>-init-output` | it cannot tell whether this is still the store initialised by hand | If it is, confirm it with the mark (below) and upgrade again. If it is a new store, remove the release, delete its volumes and install again |
+  | No mark, `<release>-init-output` | it cannot tell whether this is still the store initialised by hand | If it is, confirm it with the mark (below) and upgrade again. If not: restore it from a backup. Only if nothing has ever been signed or stored with this store: remove the release, delete its volumes and install again |
+
+  With `storage.protectFromDeletion` on, the claims can be deleted only after an administrator has removed the rule ("Keeping the volumes").
 
   Confirm a store you initialised by hand before you switch `selfInit` on, and it is never judged: `kubectl create configmap <release>-initialised -n <ns> --from-literal=initialised-by=hand`
-* **A peer was killed while joining**: it stays at "cluster already has state" and does not open; the store itself is fine. Delete that
-  peer's volume and the pod, then run `helm upgrade` so that the mark Job runs.
+* **A peer was killed while joining**: it stays at "cluster already has state" and does not open; the store itself is fine. Check first that the other pods
+  are open (`bao status`) and take a snapshot. Then delete that one peer's volume and the pod, never those of a second one, and run `helm upgrade` so that the mark Job runs.
 
 A stuck peer and a half-made store can look alike (a pod at "cluster already has state"). One sign-in on an open pod tells them
 apart; it prints the policies of the role, never a token:

@@ -300,8 +300,8 @@ initialised cannot decide whether it may be cleared: a store can be initialised 
 way), and a complete one killed before its mark looks like a half-made one to every outside observer. So nothing is cleared
 automatically. The last request of the stanza creates the role `mark`; the post-install Job signs in with it, which proves the stanza
 ran to the end, and only then writes the mark and waits for the peers to become voters. An interrupted store is reported at
-install time, in words, and its repair is documented in the README. An unconditional advice to delete volumes is given only on an install
-with no mark and no output of a manual initialisation; an upgrade never passes unless the sign-in works or the operator has confirmed
+install time, in words, and its repair is documented in the README. The Job names the restore from a backup first and never advises
+to delete volumes without the condition that nothing has ever been signed or stored with the store; with a mark it advises against it. An upgrade never passes unless the sign-in works or the operator has confirmed
 a manual initialisation in the mark.
 
 The administration role is the only standing way to act on the store. Its policy cannot sign and has no KV path, yet it can write
