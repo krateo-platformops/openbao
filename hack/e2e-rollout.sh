@@ -19,9 +19,11 @@
 #   first     first installation while openbao-2 is kept away: nothing is initialised until openbao-2 answers, then exactly one store
 #   backup    the chart's own snapshots in a test S3 server; all three volumes are deleted; the README's way back: a new store, the
 #             restore, then the same cluster id and key. A damaged file is refused before that (not in the default list)
-#   stopped   the S3 server goes away: something must say that there are no backups any more (not in the default list, needs "backup")
-#   retained  a storage class that keeps volumes: the namespace is deleted, and a new installation on the kept volumes is the same
-#             store; also, with the usual class the volumes are gone (not in the default list)
+#   stopped   the S3 server goes away: the status line and the Alert on it say that there are no backups any more, and also when the
+#             time cannot be read; with a fresh backup they say nothing (not in the default list, needs "backup")
+#   retained  storage.protectFromDeletion refuses to delete the claims and the namespace, also after helm uninstall and when switched
+#             off. Then, without it, on a storage class that keeps volumes: the namespace is deleted, and a new installation on the
+#             kept volumes is the same store; with the usual class the volumes are gone (not in the default list)
 #   shamir    first installation with --wait, restore of a snapshot and new shares, with sealed servers opened by hand through their
 #             internal names; a rolling restart waits at each server until it is unsealed
 #
@@ -729,13 +731,22 @@ restore() {
   return $rc
 }
 
+# last_success NS: what the CronJob itself says; last_backup LINE: the field of a status line
+last_success() { kubectl get cronjob openbao-snapshot -n "$1" -o jsonpath='{.status.lastSuccessfulTime}'; }
+last_backup() { jq -r '.last_backup // "no field"' <<< "$1"; }
+# backup_alert NS LINE: would the chart's Alert fire if the two newest runs had written this line? (limit: 10 minutes)
+backup_alert() {
+  helm template openbao "$CHART" -n "$1" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --set alerts.enabled=true,alerts.backupMaxAgeSeconds=600 -s templates/alerts.yaml > "$WORK/alerts.yaml" </dev/null
+  printf '60\t%s\n360\t%s\n' "$2" "$2" | sh "$here/hack/alert-fires.sh" "$WORK/alerts.yaml" openbao-backup-old "$1"
+}
+
 step_backup() {
-  local ns=$NS_B i id new t0 obj v size t
+  local ns=$NS_B i id new t0 obj v size t line
   s3_server || fail "backup: control: the test S3 server does not work"
   store_namespace "$ns"
   kubectl get secret s3-login -n "$NS_3" -o json | jq '{apiVersion,kind,type,metadata:{name:"backup-login"},data}' | kubectl apply -n "$ns" -f - >/dev/null
   { selfinit_values; printf 'backup: {enabled: true, schedule: "* * * * *", s3: {host: "%s", bucket: backups, uri: "s3://backups/store/", credentialsSecretName: backup-login}}\n' "$S3_HOST"; } > "$WORK/values-b.yaml"
-  helm install openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "backup: helm install"
+  helm install openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --set backup.schedule="17 3 29 2 *" --wait --timeout 15m >/dev/null || fail "backup: helm install"
   # the only thing changed: the test server's certificate comes from the test CA, which the image does not know
   kubectl set env cronjob/openbao-snapshot -n "$ns" S3CMD_EXTRA_FLAG=--ca-certs=/openbao/tls/ca.crt >/dev/null
   retry 300 all_unsealed "$ns" || fail "backup: the store did not open"
@@ -743,6 +754,16 @@ step_backup() {
   public_key "$ns" > "$WORK/b.pem"; signs "$ns" "$WORK/b.pem" || fail "backup: control: no signature"
   cp "$WORK/sig.der" "$WORK/b.der"
   t=$(consumer_token "$ns" krateo-audit-worm-seal consumer-audit-seal audit-worm-sign) && bao_as "$ns" "$t" kv put -mount=secret -cas=0 audit-worm/head seq=7 >/dev/null || fail "backup: control: the head record cannot be written"
+  line=$(status_line "$ns") || fail "backup: the status Job wrote no line"; log "backup: before the first one: $line"
+  [ "$(last_backup "$line")" = never ] || fail "backup: no backup yet, but the status line does not say never"
+  [ "$(backup_alert "$ns" "$line")" = fires ] || fail "backup: the Alert does not fire although there has never been a backup"
+  kubectl create job first --from=cronjob/openbao-snapshot -n "$ns" >/dev/null; kubectl wait --for=condition=Complete job/first -n "$ns" --timeout=180s >/dev/null || fail "backup: the first backup, started by hand, did not succeed"
+  by_hand() { [ -n "$(last_success "$ns")" ]; }
+  retry 60 by_hand || fail "backup: a backup started by hand is not counted as the last one"
+  line=$(status_line "$ns") || fail "backup: the status Job wrote no line"; log "backup: after the one started by hand: $line"
+  [ "$(last_backup "$line")" = "$(last_success "$ns")" ] || fail "backup: the status line does not carry the time of the backup started by hand"
+  [ "$(backup_alert "$ns" "$line")" = quiet ] || fail "backup: the Alert fires although the backup is fresh"
+  kubectl patch cronjob openbao-snapshot -n "$ns" -p '{"spec":{"schedule":"* * * * *"}}' >/dev/null
   t0=$(date +%s)
   retry 300 backup_since "$ns" "$t0" || { kubectl get job -n "$ns"; kubectl logs -n "$ns" -l app.kubernetes.io/component=snapshot --tail=8 2>&1 | cut -c1-240; fail "backup: no scheduled backup succeeded"; }
   kubectl patch cronjob openbao-snapshot -n "$ns" -p '{"spec":{"suspend":true}}' >/dev/null
@@ -795,23 +816,45 @@ step_backup() {
 }
 
 step_stopped() {
-  local ns=$NS_B t0 line n
+  local ns=$NS_B t0 line a b f me
   all_unsealed "$ns" && backup_since "$ns" 0 || fail "stopped: control: no store with a working backup"
   trap 'kubectl scale deploy/s3 -n "$NS_3" --replicas=1 >/dev/null 2>&1 || true' EXIT
+  fresh() { # backups run every minute: the line carries a time between the CronJob's own before and after, and nothing fires
+    t0=$(date +%s); retry 600 backup_since "$ns" "$t0" || fail "stopped: $1: no new backup"
+    a=$(last_success "$ns"); line=$(status_line "$ns") || fail "stopped: the status Job wrote no line"; b=$(last_success "$ns"); f=$(last_backup "$line")
+    log "stopped: $1: $line"
+    [ -n "$a" ] && [[ ! "$f" < "$a" && ! "$f" > "$b" ]] || fail "stopped: $1: the line says $f, the CronJob $a to $b"
+    [ "$(backup_alert "$ns" "$line")" = quiet ] || fail "stopped: $1: the Alert fires although the backup is fresh"
+  }
+  fresh "control, backups run"
+
+  me=system:serviceaccount:$ns:openbao-status
+  may() { kubectl auth can-i "$1" "$2" -n "$3" --as="$me" >/dev/null 2>&1; }
+  may get cronjobs.batch/openbao-snapshot "$ns" || fail "stopped: control: the status job may not read the backup CronJob"
+  for a in "get cronjobs.batch/openbao-status $ns" "get cronjobs.batch $ns" "list cronjobs.batch $ns" "patch cronjobs.batch/openbao-snapshot $ns" "get cronjobs.batch/openbao-snapshot default" "get jobs.batch $ns"; do
+    # shellcheck disable=SC2086
+    ! may $a || fail "stopped: the status job has more rights than it needs: $a"
+  done
+  kubectl get role openbao-status -n "$ns" -o json > "$WORK/role.json"
+  jq 'del(.metadata.resourceVersion, .metadata.uid) | .rules |= map(select(.resources != ["cronjobs"]))' "$WORK/role.json" | kubectl replace -f - >/dev/null
+  not_allowed() { ! may get cronjobs.batch/openbao-snapshot "$ns"; }; retry 30 not_allowed || fail "stopped: control: the right was not taken away"
+  line=$(status_line "$ns") || fail "stopped: no status line when the CronJob cannot be read"; log "stopped: without the right: $line"
+  [ "$(last_backup "$line")" = unknown ] || fail "stopped: the time could not be read, but the line does not say unknown"
+  [ "$(jq -r .status <<< "$line")" = ok ] || fail "stopped: an unreadable backup time changes the state of the servers in the line"
+  [ "$(backup_alert "$ns" "$line")" = fires ] || fail "stopped: the time could not be read and the Alert stays quiet"
+  jq 'del(.metadata.resourceVersion, .metadata.uid)' "$WORK/role.json" | kubectl replace -f - >/dev/null
+
   kubectl scale deploy/s3 -n "$NS_3" --replicas=0 >/dev/null; kubectl wait --for=delete pod -l app=s3 -n "$NS_3" --timeout=120s >/dev/null
   t0=$(date +%s)
   failed_job() { kubectl get job -n "$ns" -o json | jq -e --argjson t "$t0" '[.items[] | select((.metadata.ownerReferences // [])[0].name == "openbao-snapshot" and (.status.startTime | fromdate) > $t and ([.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length > 0))] | length > 0' >/dev/null; }
   retry 900 failed_job || { kubectl get job -n "$ns"; fail "stopped: control: the snapshot Job does not fail without its S3 server"; }
   ! backup_since "$ns" "$t0" || fail "stopped: control: a backup succeeded without an S3 server"
-  log "stopped: the Job fails; last success: $(kubectl get cronjob openbao-snapshot -n "$ns" -o jsonpath='{.status.lastSuccessfulTime}')"
-  line=$(status_line "$ns") || fail "stopped: the status Job wrote no line"
-  log "stopped: $line"
-  n=$(helm template openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --set alerts.enabled=true -s templates/alerts.yaml | tee "$WORK/alerts.yaml" | grep -ciE 'backup|snapshot' || true)
-  [ "$(grep -c '^kind: Alert' "$WORK/alerts.yaml")" -ge 2 ] || fail "stopped: control: no Alerts were rendered"
-  case "$line" in *backup*|*snapshot*) n=$((n + 1));; esac
-  [ "$n" -ge 1 ] || fail "stopped: the backup has stopped and nothing reports it: no Alert and no status line names the backup"
+  a=$(last_success "$ns"); b=$(($(date -d "$a" +%s) + 605 - $(date +%s))); [ "$b" -le 0 ] || sleep "$b"
+  line=$(status_line "$ns") || fail "stopped: the status Job wrote no line"; log "stopped: no backup for over 10 minutes: $line"
+  [ "$(last_backup "$line")" = "$a" ] || fail "stopped: the line does not name the last good backup, $a"
+  [ "$(backup_alert "$ns" "$line")" = fires ] || fail "stopped: the backup has stopped and the Alert stays quiet"
   kubectl scale deploy/s3 -n "$NS_3" --replicas=1 >/dev/null; kubectl rollout status deploy/s3 -n "$NS_3" --timeout=180s >/dev/null
-  t0=$(date +%s); retry 600 backup_since "$ns" "$t0" || fail "stopped: no backup after the S3 server came back"
+  fresh "backups run again"
 }
 
 volumes_of() { kubectl get pv -o json | jq -r --arg ns "$1" '.items[] | select(.spec.claimRef.namespace == $ns) | .metadata.name + " " + .spec.claimRef.name + " " + .status.phase' | sort -k2; }
@@ -832,36 +875,43 @@ EOF
   id=$(cluster_ids "$ns"); public_key "$ns" > "$WORK/r.pem"; signs "$ns" "$WORK/r.pem" || fail "retained: control: no signature"
   cp "$WORK/sig.der" "$WORK/r.der"
 
-  log "retained: an admission policy refuses to delete the claims and the namespace"
-  can_delete() { kubectl delete pvc data-openbao-0 -n "$ns" --dry-run=server >/dev/null 2>&1 && kubectl delete namespace "$ns" --dry-run=server >/dev/null 2>&1; }
-  can_delete || fail "retained: control: without the policy the deletion is refused already"
-  kubectl apply -f - >/dev/null <<EOF
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicy
-metadata: {name: e2e-keep-store}
-spec:
-  failurePolicy: Fail
-  matchConstraints:
-    resourceRules:
-      - {apiGroups: [""], apiVersions: [v1], operations: [DELETE], resources: [persistentvolumeclaims, namespaces]}
-  matchConditions:
-    - name: the-store
-      expression: "request.resource.resource == 'namespaces' ? oldObject.metadata.name == '$ns' : (oldObject.metadata.namespace == '$ns' && oldObject.metadata.name.startsWith('data-openbao-'))"
-  validations:
-    - {expression: "false", message: "This holds the signing key of the key store."}
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
-metadata: {name: e2e-keep-store}
-spec: {policyName: e2e-keep-store, validationActions: [Deny]}
+  log "retained: storage.protectFromDeletion refuses to delete the claims and the namespace"
+  can_delete() { local i; for i in 0 1 2; do kubectl delete pvc "data-openbao-$i" -n "$ns" --dry-run=server >/dev/null 2>&1 || return 1; done; kubectl delete namespace "$ns" --dry-run=server >/dev/null 2>&1; }
+  can_delete || fail "retained: control: without the option the deletion is refused already"
+  helm upgrade openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --set storage.protectFromDeletion=true --wait --timeout 15m >/dev/null || fail "retained: helm upgrade with the option"
+  kubectl create namespace "$ns-other" >/dev/null
+  for i in "data-openbao-0 $ns-other" "data-openbao-3 $ns" "unrelated $ns"; do
+    kubectl create -n "${i#* }" -f - >/dev/null <<EOF
+{apiVersion: v1, kind: PersistentVolumeClaim, metadata: {name: ${i% *}}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}
 EOF
-  kept() { local o; o=$(kubectl delete "$@" --dry-run=server 2>&1) && return 1; case "$o" in *"holds the signing key"*) return 0;; esac; return 1; }
-  for i in 0 1 2; do retry 60 kept pvc "data-openbao-$i" -n "$ns" || fail "retained: the policy does not protect the claim of openbao-$i"; done
-  retry 30 kept namespace "$ns" || fail "retained: the policy does not protect the namespace"
-  kubectl delete pvc s3 -n "$NS_3" --dry-run=server >/dev/null || fail "retained: control: the policy also refuses a claim that is not the store's"
+  done
+  # refused WORDS command...: the command fails, and with the chart's own message
+  refused() { local o w=$1; shift; o=$("$@" 2>&1) && return 1; case "$o" in *"$w holds the key store openbao"*) return 0;; esac; echo "$o" > "$WORK/refused.other"; return 1; }
+  protected() { # WHEN: all three claims one by one and all at once, and the namespace
+    local i
+    for i in 0 1 2; do retry 60 refused "this claim" kubectl delete pvc "data-openbao-$i" -n "$ns" --dry-run=server || fail "retained: $1: the claim of openbao-$i can be deleted"; done
+    retry 60 refused "this claim" kubectl delete --raw "/api/v1/namespaces/$ns/persistentvolumeclaims?dryRun=All&labelSelector=app.kubernetes.io/name%3Dopenbao" || fail "retained: $1: the claims can be deleted all at once"
+    retry 60 refused "this namespace" kubectl delete namespace "$ns" --dry-run=server || fail "retained: $1: the namespace can be deleted"
+    for i in "data-openbao-0 $ns-other" "data-openbao-3 $ns" "unrelated $ns"; do kubectl delete pvc "${i% *}" -n "${i#* }" --dry-run=server >/dev/null || fail "retained: $1: the rule also refuses the claim $i"; done
+    kubectl delete namespace "$ns-other" --dry-run=server >/dev/null || fail "retained: $1: the rule also refuses another namespace"
+    log "retained: $1: the three claims and the namespace are refused, other claims and another namespace are not"
+  }
+  protected "option on"
+  [ "$(kubectl get pvc -n "$ns" -l app.kubernetes.io/name=openbao -o name | wc -l | tr -d ' ')" = 3 ] || fail "retained: control: the label does not name the three claims"
+  helm uninstall openbao -n "$ns" --wait >/dev/null
+  protected "after helm uninstall"
+  # once for real, not as a dry run
+  refused "this claim" kubectl delete pvc data-openbao-0 -n "$ns" --wait=false || fail "retained: after helm uninstall the claim was deleted"
+  refused "this namespace" kubectl delete namespace "$ns" --wait=false || fail "retained: after helm uninstall the namespace was deleted"
+  helm install openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --set storage.protectFromDeletion=true --wait --timeout 15m > "$WORK/r.out" 2>&1 || { tail -n 5 "$WORK/r.out"; fail "retained: helm install next to the rule that stayed"; }
+  proves_same "retained, installed again" "$ns" "$id" "$WORK/r.pem" "$WORK/r.der"
+  helm upgrade openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "retained: helm upgrade without the option"
+  protected "option off again"
+  kubectl delete pvc data-openbao-3 unrelated -n "$ns" --wait=false >/dev/null; kubectl delete namespace "$ns-other" --wait=false >/dev/null
 
-  log "retained: without the policy the whole namespace is deleted"
-  kubectl delete validatingadmissionpolicybinding e2e-keep-store >/dev/null; retry 60 can_delete || fail "retained: control: the policy is still active"
+  log "retained: an administrator removes the rule, then the whole namespace is deleted"
+  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy "openbao-$ns-keep-store" >/dev/null || fail "retained: the rule cannot be removed as the README says"
+  retry 60 can_delete || fail "retained: the rule was removed but still refuses"
   before=$(volumes_of "$ns"); [ "$(echo "$before" | grep -c Bound)" = 3 ] || fail "retained: control: not three volumes: $before"
   kubectl delete namespace "$ns" --wait=true --timeout=300s >/dev/null || fail "retained: the namespace could not be deleted"
   sleep 30

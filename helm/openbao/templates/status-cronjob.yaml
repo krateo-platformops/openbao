@@ -32,6 +32,25 @@ spec:
             runAsGroup: 1000
             seccompProfile: {type: RuntimeDefault}
           initContainers:
+            {{- if .Values.backup.enabled }}
+            # first, because the status line of the next container names the last backup
+            - name: last-backup
+              image: {{ include "openbao.toolsImage" . | quote }}
+              imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+              command: [sh, /scripts/last-backup.sh]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              env:
+                - {name: CRONJOB, value: {{ printf "%s-snapshot" $fn | quote }}}
+                - {name: NS, value: {{ $ns | quote }}}
+                - {name: HOME, value: /tmp}
+              volumeMounts:
+                - {name: scripts, mountPath: /scripts, readOnly: true}
+                - {name: out, mountPath: /out}
+                - {name: tmp, mountPath: /tmp}
+            {{- end }}
             - name: collect
               image: {{ include "openbao.image" . | quote }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -46,6 +65,9 @@ spec:
                 - {name: REPLICAS, value: {{ .Values.replicas | quote }}}
                 - {name: UNSEAL_MODE, value: {{ .Values.unseal.mode | quote }}}
                 - {name: ACTIVE_ADDR, value: {{ include "openbao.activeAddr" . | quote }}}
+                {{- if .Values.backup.enabled }}
+                - {name: BACKUP_ENABLED, value: "true"}
+                {{- end }}
                 - {name: HOME, value: /tmp}
                 {{- if and .Values.selfInit.enabled .Values.selfInit.admin.jwt.enabled }}
                 - {name: JWT_PINNED, value: "true"}

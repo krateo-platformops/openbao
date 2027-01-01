@@ -1,0 +1,34 @@
+suite: the last backup in the status line
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/status-cronjob.yaml, templates/rbac.yaml]
+tests:
+  - it: is read before the line is printed, from the release's own CronJob
+    template: templates/status-cronjob.yaml
+    values: [../ci/values-full.yaml]
+    asserts:
+      - lengthEqual: {path: spec.jobTemplate.spec.template.spec.initContainers, count: 2}
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.initContainers[0].name', value: last-backup}
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.initContainers[0].command', value: [sh, /scripts/last-backup.sh]}
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.initContainers[0].env', content: {name: CRONJOB, value: openbao-snapshot}}
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.initContainers[1].name', value: collect}
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.initContainers[1].env', content: {name: BACKUP_ENABLED, value: "true"}}
+  - it: nothing of it without backups
+    template: templates/status-cronjob.yaml
+    values: [../ci/values-kmip.yaml]
+    asserts:
+      - lengthEqual: {path: spec.jobTemplate.spec.template.spec.initContainers, count: 1}
+      - equal: {path: 'spec.jobTemplate.spec.template.spec.initContainers[0].name', value: collect}
+      - notContains: {path: 'spec.jobTemplate.spec.template.spec.initContainers[0].env', content: {name: BACKUP_ENABLED}, any: true}
+  - it: the status job may read exactly this one CronJob
+    template: templates/rbac.yaml
+    values: [../ci/values-full.yaml]
+    documentSelector: {path: 'rules[1].resourceNames[0]', value: openbao-status}
+    asserts:
+      - lengthEqual: {path: rules, count: 4}
+      - equal: {path: 'rules[3]', value: {apiGroups: [batch], resources: [cronjobs], resourceNames: [openbao-snapshot], verbs: [get]}}
+  - it: no right on CronJobs without backups
+    template: templates/rbac.yaml
+    values: [../ci/values-kmip.yaml]
+    documentSelector: {path: 'rules[1].resourceNames[0]', value: openbao-status}
+    asserts:
+      - lengthEqual: {path: rules, count: 3}

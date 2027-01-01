@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1
+
+Without `backup.enabled` nothing but the script ConfigMap changes, and no update restarts a server. With it the status job
+gets one more container and the right to read one CronJob.
+
+### Added
+
+- **The time of the last successful backup.** With `backup.enabled` the status line carries `last_backup` and the status ConfigMap `lastBackup`: a UTC time, `never`, or `unknown` when the job could not read it. The status job may read exactly the CronJob `<release>-snapshot` for it, nothing else.
+- **An Alert on it.** With `backup.enabled` and `alerts.enabled` a third Alert, `<release>-backup-old`, fires when the last successful backup is older than `alerts.backupMaxAgeSeconds` (default 13 hours, a bit more than twice the default schedule), when there has never been one, or when the job could not find out. **If you set `backup.schedule` to more than every 6 hours, raise the value.** On a new installation it fires until the first backup: start that one by hand (README).
+- **`storage.protectFromDeletion`** (default off): an admission policy refuses to delete the volume claims of this release and its namespace. It stays after `helm uninstall` and after switching it off, on purpose; the README says how an administrator removes it.
+- `hack/test-alerts.sh` evaluates the Alerts in a real ClickHouse, and `hack/e2e-rollout.sh` has the steps `backup`, `stopped` and `retained`: a restore from the chart's own backup, a backup that stops, and a store that comes back from kept volumes.
+
 ## 0.3.0
 
 ### Before you upgrade

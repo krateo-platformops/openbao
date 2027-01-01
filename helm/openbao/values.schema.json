@@ -137,6 +137,9 @@
             "ReadWriteOnce",
             "ReadWriteOncePod"
           ]
+        },
+        "protectFromDeletion": {
+          "type": "boolean"
         }
       }
     },
@@ -1136,7 +1139,7 @@
         }
       }
     },
-    "alerts": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "silentEnabled": {"type": "boolean"}, "silentAfterSeconds": {"type": "integer", "minimum": 1200}}},
+    "alerts": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "silentEnabled": {"type": "boolean"}, "silentAfterSeconds": {"type": "integer", "minimum": 1200}, "backupMaxAgeSeconds": {"type": "integer", "minimum": 600}}},
     "status": {
       "type": "object",
       "additionalProperties": false,

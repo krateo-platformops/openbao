@@ -37,3 +37,28 @@ tests:
     set: {alerts.enabled: true, status.enabled: false}
     asserts:
       - hasDocuments: {count: 0}
+  - it: an old or missing backup has an Alert of its own, only with backups on
+    values: [../ci/values-full.yaml]
+    set: {alerts.enabled: true}
+    documentIndex: 2
+    asserts:
+      - isKind: {of: Alert}
+      - equal: {path: metadata.name, value: openbao-backup-old}
+      - matchRegex: {path: spec.where, pattern: "INTERVAL 46800 SECOND\\)"}
+      - matchRegex: {path: spec.where, pattern: "ifNull\\(parseDateTimeBestEffortOrNull\\(b\\), toDateTime\\(0\\)\\) <"}
+      - matchRegex: {path: spec.where, pattern: "JSONExtractString\\(Body, 'last_backup'\\)"}
+      - matchRegex: {path: spec.where, pattern: "LIMIT 2\\)\\) = 2$"}
+      - matchRegex: {path: spec.where, pattern: "'krateo-system'"}
+      - matchRegex: {path: spec.description, pattern: "46800 seconds old, there has never been one, or the job could not find out.*openbao-snapshot"}
+      - equal: {path: spec.thresholdType, value: above}
+  - it: the age of the backup can be set
+    values: [../ci/values-full.yaml]
+    set: {alerts.enabled: true, alerts.backupMaxAgeSeconds: 180000}
+    documentIndex: 2
+    asserts:
+      - matchRegex: {path: spec.where, pattern: "INTERVAL 180000 SECOND\\)"}
+      - matchRegex: {path: spec.description, pattern: "180000 seconds"}
+  - it: without backups there are the two other Alerts only
+    set: {alerts.enabled: true}
+    asserts:
+      - hasDocuments: {count: 2}

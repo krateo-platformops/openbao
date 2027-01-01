@@ -1,0 +1,37 @@
+#!/bin/sh
+# The three Alerts on status lines in every state, evaluated by a real ClickHouse. Needs helm, docker and jq; no cluster.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+c=$("$here/hack/stamp.sh"); t=$(mktemp -d)
+helm template openbao "$c" -n ns -f "$c/ci/values-full.yaml" --set alerts.enabled=true -s templates/alerts.yaml > "$t/alerts.yaml" </dev/null
+rc=0
+at() { date -u -d "@$(($(date +%s) - $1))" +%FT%TZ; }   # the time that many seconds ago
+line() { # AGE STATUS LAST-BACKUP (- leaves the field out)
+  if [ "$3" = - ]; then b=; else b=",\"last_backup\":\"$3\""; fi
+  printf '%s\t{"time":"x","level":"INFO","msg":"openbao status","status":"%s"%s}\n' "$1" "$2" "$b"
+}
+check() { # NAME ALERT EXPECTED < lines
+  got=$(sh "$here/hack/alert-fires.sh" "$t/alerts.yaml" "openbao-$2" ns) || got="no answer"
+  if [ "$got" = "$3" ]; then echo "ok   $2, $1: $got"; else echo "FAIL $2, $1: $got, expected $3"; rc=1; fi
+}
+two() { line 60 ok "$1"; line 360 ok "$2"; }   # the two newest runs, newest first
+fresh=$(at 3600); late=$(at 46000); old=$(at 47400)
+two "$fresh" "$fresh" | check "a fresh backup" backup-old quiet
+two "$late" "$late" | check "just below the limit" backup-old quiet
+two "$old" "$old" | check "just above the limit" backup-old fires
+two never never | check "never a backup" backup-old fires
+two unknown unknown | check "could not find out" backup-old fires
+two "" "" | check "an empty value" backup-old fires
+two nonsense nonsense | check "not a time" backup-old fires
+two unknown "$old" | check "two different reasons" backup-old fires
+two unknown "$fresh" | check "one run could not find out" backup-old quiet
+two "$fresh" never | check "the first backup has come" backup-old quiet
+two never - | check "one line only carries the field" backup-old quiet
+two - - | check "lines without the field" backup-old quiet
+two never never | sed 's/openbao status/another status/' | check "lines of something else" backup-old quiet
+two never never | check "a missing backup is not a closed store" sealed quiet
+{ line 60 problem "$fresh"; line 360 unknown "$fresh"; } | check "two bad runs" sealed fires
+{ line 60 ok "$fresh"; line 360 problem "$fresh"; } | check "one bad run" sealed quiet
+two "$fresh" "$fresh" | check "lines come" status-silent quiet
+line 1500 ok "$fresh" | check "the last line is 25 minutes old" status-silent fires
+exit $rc

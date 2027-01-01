@@ -61,7 +61,7 @@ kubectl get cm openbao-status -n <ns> -o jsonpath='{.data}'                     
 ```
 
 The status job also prints one JSON line at every run (`"msg":"openbao status"`, `status` `ok`, `problem` or `unknown`);
-`alerts.enabled` adds two Alerts on it: one when two runs in a row (about 10 minutes) say `problem` or `unknown`, one
+`alerts.enabled` adds Alerts on it, a third one only with backups on (next section). Two are about the servers: one when two runs in a row (about 10 minutes) say `problem` or `unknown`, one
 for no line in `alerts.silentAfterSeconds` (default 20 minutes). A single bad run raises nothing, and neither does a
 server that is bad in every other run: such flapping shows only in the lines.
 
@@ -75,9 +75,47 @@ WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['
 ORDER BY Timestamp DESC LIMIT 12
 ```
 
-Both Alerts read the lines from that log store. Where the container logs are not collected, leave `alerts.enabled`
-off, which switches off both: the Alert for the missing line would fire permanently and the other one never could.
+All Alerts read the lines from that log store. Where the container logs are not collected, leave `alerts.enabled`
+off, which switches off all of them: the Alert for the missing line would fire permanently and the others never could.
 Nothing watches the key store there then. After a new installation the Alert for the missing line opens nothing during the alert provider's warm-up time.
+
+### The last backup
+
+With `backup.enabled` the same line carries `last_backup`: the UTC time of the last successful backup, `never`, or `unknown` when
+the status job could not read it. The ConfigMap has it as `lastBackup`. With `alerts.enabled` the Alert `<release>-backup-old` fires
+when two runs in a row say that it is older than `alerts.backupMaxAgeSeconds`, `never` or `unknown`. The default, 13 hours, is
+a bit more than twice the default schedule of 6 hours: one failed run raises nothing, two do. Set it to match your `backup.schedule`.
+
+The first scheduled backup of a new installation can be hours away, and the Alert fires until there is one. Start it by hand:
+
+```sh
+kubectl create job first-backup --from=cronjob/<release>-snapshot -n <ns>
+```
+
+The time is the CronJob's own. A CronJob that was deleted and created again (also by `helm uninstall` and a new installation) starts at `never`,
+whatever is in the bucket. It says that the upload succeeded, not that the file can be restored: test a restore.
+
+## Keeping the volumes
+
+`storage.protectFromDeletion: true` installs an admission policy that refuses to delete the volume claims of this release
+(`data-<release>-0`, `-1`, ... one per server) and the release namespace, for everybody. Other claims, in this namespace
+or another, are not affected. Whoever installs the chart needs the right to create a `ValidatingAdmissionPolicy` and its binding.
+
+* **It stays on purpose** after `helm uninstall` and after the value is switched off: the claims outlive the release, so the rule does
+  too. A new installation with the same name and namespace takes it over.
+* **To remove it**, for example to delete the store for good, an administrator deletes both objects, after the release is uninstalled or
+  with the value off (otherwise the next upgrade brings them back):
+
+  ```sh
+  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy <release>-<ns>-keep-store
+  ```
+* **It covers the claims and the namespace only**, not the volumes themselves. Use a storage class with `reclaimPolicy: Retain`
+  (`storage.storageClassName`) as well: then a volume stays also when its claim is gone. Look at what the volumes really have:
+
+  ```sh
+  kubectl get pv -o custom-columns=CLAIM:.spec.claimRef.name,NS:.spec.claimRef.namespace,POLICY:.spec.persistentVolumeReclaimPolicy
+  ```
+* With `replicas` reduced, the claims of the removed servers are no longer covered.
 
 ## The seal key (auto-unseal)
 
@@ -110,7 +148,9 @@ is in docs/design.md, "Backup".
 | `transit.disableUpsert` | default `true`: `encrypt` never creates a missing key (a deleted key stays deleted even under a token that holds `create`) |
 | `kv` | opt-in KV v2 engine (`enabled`, `mount`, default `secret`) for consumers' exact-path secrets |
 | `consumers[]` | `{name, serviceAccount, namespace, policy: {operations: [sign\|verify\|encrypt\|decrypt], keys: [...], listKeys: false, kv: [{path, capabilities: [create\|read\|update]}]}}`; `listKeys` adds `list` on `transit/keys` (names only); `kv` paths are exact (no `*`, `+`, `..`), grant `data/<path>` plus read-only `metadata/<path>`, never delete or list |
+| `storage` | size, class and access mode of the volumes; `protectFromDeletion` (off by default) refuses to delete their claims and the namespace |
 | `status` | the `openbao-status` ConfigMap CronJob |
+| `alerts` | Alerts on the status line (off by default): `silentEnabled`, `silentAfterSeconds`, `backupMaxAgeSeconds` |
 | `conformanceProbe` | the `helm test` probe |
 | `networkPolicy` | ingress to 8200/8201; opt-in egress (`egress.enabled`, `egress.apiServer` (required with egress: `mode` address or port), `kmipTo`, `extra`) |
 | `backup` | raft snapshots to an S3 bucket (off by default) |

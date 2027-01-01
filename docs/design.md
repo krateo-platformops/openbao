@@ -375,6 +375,7 @@ The CronJob `<release>-status` (every 5 minutes by default) writes the ConfigMap
 | `raftPeers` | members of the raft configuration (needs the `status` role; `unknown` before bootstrap) |
 | `transitKeys` | comma-separated key names |
 | `kmipClientCertNotAfter`, `kmipClientCertDaysLeft` | mode `kmip` only: when the client certificate expires and whole days left (`-1` expired, `unknown` unreadable), read from the certificate file only |
+| `lastBackup` | only with `backup.enabled`: UTC time of the last successful backup, `never`, or `unknown` if it could not be read |
 | `kmsPluginReady` | `disabled`; `unmanaged` for static pods (not observable from here); `true`/`false` for the DaemonSet |
 | `updatedAt` | UTC timestamp |
 
@@ -448,6 +449,16 @@ the S3-compatible bucket in `backup.s3.*`, and expires old snapshots after `back
 from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) or from
 workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
 seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
+
+The status job reports when the last backup succeeded, from the CronJob's own `status.lastSuccessfulTime`: a container with kubectl
+reads it before the one that prints the line, because the OpenBao image has no kubectl. Its Role names that one CronJob (`get`,
+by name). Every answer that is not a time of that CronJob is `unknown`, and the Alert treats `unknown` and `never` like a backup that
+is too old. The state of the servers in the same line does not depend on it. The reclaim policy of the volumes is not reported: reading it needs a
+cluster-wide right on PersistentVolumes, too much for this job.
+
+`storage.protectFromDeletion` is an admission policy and not a finalizer or an RBAC rule: it holds for every caller, also for
+the one who may do everything in the namespace, and it does not leave objects that hang in deletion. Names are
+compared exactly and the policy matches the release namespace by the label Kubernetes sets itself.
 
 **Putting a snapshot file into a pod.** Copy it with `kubectl cp`, compare it on both sides, and only then restore, on the
 **active** pod (a standby answers `307 Temporary Redirect` and nothing is restored):
@@ -548,5 +559,6 @@ refuses the key, while it is away, and in mode `shamir`, and pod 0 while another
 format accepted by `-pgp-keys` and that the kubectl image has a shell.
 
 Until that gate has run green once, treat the chart as unproven on a cluster. Still outside it: the cloud seals
-(`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, which need real KMS/HSM access and the `openbao-plugins` images), backup to S3, and the
-KMS plugin.
+(`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, which need real KMS/HSM access and the `openbao-plugins` images) and the KMS plugin.
+The steps `backup`, `stopped` and `retained` of the second script (backup to a test S3 server, a backup that stops, kept volumes) run only on request:
+`STEPS="backup stopped retained" hack/e2e-rollout.sh`. They need docker for the Alert check.

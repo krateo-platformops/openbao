@@ -1,0 +1,44 @@
+{{- if and .Values.storage.protectFromDeletion (not (include "openbao.csrOnly" .)) }}
+{{- /* Refuses to delete the volume claims of this release, by their exact names, and the release namespace. Cluster-scoped, and
+kept by `helm uninstall` on purpose (resource-policy keep): the claims outlive the release, so the rule has to as well.
+Switching the value off leaves it in place too; an administrator removes it by hand (README, "Keeping the volumes"). */ -}}
+{{- $fn := include "openbao.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $name := printf "%s-%s-keep-store" $fn $ns -}}
+{{- $claims := list -}}
+{{- range $i := until (int .Values.replicas) -}}{{- $claims = append $claims (printf "'data-%s-%d'" $fn $i) -}}{{- end -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # a Namespace object is matched by its own labels, so this covers the namespace itself too
+    namespaceSelector:
+      matchLabels: {"kubernetes.io/metadata.name": {{ $ns | quote }}}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["persistentvolumeclaims", "namespaces"]
+  validations:
+    - expression: {{ printf "request.resource.resource != 'persistentvolumeclaims' || !(oldObject.metadata.name in [%s])" (join ", " $claims) | quote }}
+      message: {{ printf "this claim holds the key store %s: see 'Keeping the volumes' in the README of the chart openbao" $fn | quote }}
+    - expression: {{ printf "request.resource.resource != 'namespaces' || oldObject.metadata.name != '%s'" $ns | quote }}
+      message: {{ printf "this namespace holds the key store %s: see 'Keeping the volumes' in the README of the chart openbao" $fn | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  policyName: {{ $name }}
+  validationActions: ["Deny"]
+{{- end }}

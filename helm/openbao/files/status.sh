@@ -8,16 +8,26 @@ export BAO_CLIENT_TIMEOUT=10s BAO_MAX_RETRIES=0
 
 # One JSON line at every run, also when all is well: what a log-based alert reads. It is printed by this first container,
 # before the ConfigMap is written. status: ok | problem (a pod sealed or unreachable) | unknown (this Job could not ask:
-# no numbers then, never zeros). Every number is checked before it is printed.
+# no numbers then, never zeros). Every number is checked before it is printed. With backups on the line also carries
+# last_backup, from last-backup.sh: a UTC time, never, or unknown (also when that file is missing or says anything else).
 is_number() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+backup_field=
+if [ "${BACKUP_ENABLED:-false}" = true ]; then
+  last_backup=$(cat "$OUT_DIR/last-backup" 2>/dev/null) || last_backup=unknown
+  case "$last_backup" in
+    never|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+    *) last_backup=unknown ;;
+  esac
+  backup_field=",\"last_backup\":\"$last_backup\""
+fi
 printed=0
 status_line() { # ok|problem SEALED UNREACHABLE  |  unknown
   printed=1; _level=INFO; [ "$1" = ok ] || _level=WARN
   if [ $# -eq 3 ] && is_number "$2" && is_number "$3" && is_number "$REPLICAS"; then
-    printf '{"time":"%s","level":"%s","msg":"openbao status","status":"%s","sealed_pods":%s,"unreachable_pods":%s,"replicas":%s}\n' \
-      "$(date -u +%FT%TZ)" "$_level" "$1" "$2" "$3" "$REPLICAS"
+    printf '{"time":"%s","level":"%s","msg":"openbao status","status":"%s","sealed_pods":%s,"unreachable_pods":%s,"replicas":%s%s}\n' \
+      "$(date -u +%FT%TZ)" "$_level" "$1" "$2" "$3" "$REPLICAS" "$backup_field"
   else
-    printf '{"time":"%s","level":"WARN","msg":"openbao status","status":"unknown"}\n' "$(date -u +%FT%TZ)"
+    printf '{"time":"%s","level":"WARN","msg":"openbao status","status":"unknown"%s}\n' "$(date -u +%FT%TZ)" "$backup_field"
   fi
 }
 trap '[ "$printed" = 1 ] || status_line unknown' EXIT
@@ -62,6 +72,7 @@ fi
   echo "unreachablePods=$unreachable"
   echo "raftPeers=$peers"
   echo "transitKeys=$keys"
+  [ -z "$backup_field" ] || echo "lastBackup=$last_backup"
   echo "updatedAt=$(date -u +%FT%TZ)"
 } > "$OUT_DIR/status.env"
 touch "$OUT_DIR/collected"

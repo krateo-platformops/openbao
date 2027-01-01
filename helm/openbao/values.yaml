@@ -38,6 +38,10 @@ storage:
   size: 10Gi
   storageClassName: ""        # empty: the cluster default class
   accessMode: ReadWriteOnce
+  # true: an admission policy refuses to delete the volume claims of this release and its namespace. It is cluster-scoped and
+  # stays on purpose after `helm uninstall` and after switching this off; an administrator removes it by hand (README,
+  # "Keeping the volumes"). It does not replace a storage class with reclaimPolicy Retain, nor backups.
+  protectFromDeletion: false
 
 resources:
   requests: {cpu: 250m, memory: 256Mi}
@@ -280,6 +284,9 @@ alerts:
   # Where the container logs are not collected, leave alerts.enabled off: this one would fire permanently there.
   silentEnabled: true
   silentAfterSeconds: 1200
+  # With backup.enabled a third Alert fires when the last successful backup is older than this, when there has never been one,
+  # or when the job could not find out. Keep it a bit above twice the interval of backup.schedule (default: 13 h for 6 h).
+  backupMaxAgeSeconds: 46800
 
 # helm test: sign + verify through a probe key with a probe consumer, plus a refused outsider.
 conformanceProbe:

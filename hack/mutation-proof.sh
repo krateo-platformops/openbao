@@ -13,7 +13,7 @@ fail=0
 suite() { helm unittest -f "tests/$1" "$2" </dev/null >/dev/null 2>&1; }
 
 echo "== control: the unmutated chart passes every covering suite"
-for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml jobs_test.yaml ha_test.yaml selfinit_statefulset_test.yaml selfinit_csr_test.yaml; do
+for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml jobs_test.yaml ha_test.yaml selfinit_statefulset_test.yaml selfinit_csr_test.yaml alerts_test.yaml last_backup_test.yaml keep_store_test.yaml; do
   suite "$s" "$base" || { echo "FAIL control: $s"; exit 1; }
 done
 echo "ok"
@@ -135,6 +135,29 @@ mutate "started: a sealed server is"         selfinit_statefulset_test.yaml temp
 mutate "ready: a sealed server keeps its name" ha_test.yaml templates/services.yaml 'publishNotReadyAddresses: true' 'publishNotReadyAddresses: false'
 mutate "budget: a sealed server may be evicted" ha_test.yaml templates/pdb.yaml 'unhealthyPodEvictionPolicy: AlwaysAllow' 'unhealthyPodEvictionPolicy: IfHealthyBudget'
 mutate "selfInit and csr: phase 1 writes no mark" selfinit_csr_test.yaml templates/mark-job.yaml '{{- if not (include "openbao.csrOnly" .) }}' '{{- if true }}'
+
+# the last backup, and the rule that keeps the store
+K=keep_store_test.yaml; KT=templates/keep-store.yaml; LB=last_backup_test.yaml
+mutate "backup: an unreadable time is too old" alerts_test.yaml templates/alerts.yaml 'ifNull(parseDateTimeBestEffortOrNull(b), toDateTime(0))' 'parseDateTimeBestEffortOrNull(b)'
+mutate "backup: the age is the value's"      alerts_test.yaml templates/alerts.yaml '= 2" (int .Values.alerts.backupMaxAgeSeconds) .Release.Namespace' '= 2" 46800 .Release.Namespace'
+mutate "backup: the right names one CronJob" $LB templates/rbac.yaml 'resourceNames: [{{ printf "%s-snapshot" $fn | quote }}]' 'resourceNames: []'
+mutate "backup: no right without backups"    $LB templates/rbac.yaml '{{- if .Values.backup.enabled }}
+  # the time' '{{- if true }}
+  # the time'
+mutate "keep: off by default"                $K $KT 'and .Values.storage.protectFromDeletion' 'and true'
+mutate "keep: one namespace only"            $K $KT 'matchLabels: {"kubernetes.io/metadata.name": {{ $ns | quote }}}' 'matchLabels: {}'
+mutate "keep: every server's claim"          $K $KT 'until (int .Values.replicas)' 'until 3'
+mutate "keep: the namespace too"             $K $KT 'resources: ["persistentvolumeclaims", "namespaces"]' 'resources: ["persistentvolumeclaims"]'
+mutate "keep: the policy stays"              $K $KT '    helm.sh/resource-policy: keep
+spec:
+  failurePolicy' '    helm.sh/resource-policy: delete
+spec:
+  failurePolicy'
+mutate "keep: the binding stays"             $K $KT '    helm.sh/resource-policy: keep
+spec:
+  policyName' '    helm.sh/resource-policy: delete
+spec:
+  policyName'
 
 # the scripts: hack/test-csr.sh must fail when a rule of a script is disabled
 csr_scripts="$here/helm/openbao/files/csr"
