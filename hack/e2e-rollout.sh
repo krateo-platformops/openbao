@@ -18,7 +18,7 @@
 #             it is one store again, with the same key
 #   first     first installation while openbao-2 is kept away: nothing is initialised until openbao-2 answers, then exactly one store
 #   backup    the chart's own snapshots in a test S3 server; all three volumes are deleted; the README's way back: a new store, the
-#             restore, then the same cluster id and key. A damaged file is refused before that (not in the default list)
+#             restore, then the same cluster id, 300 records and 5 versions of the key. A damaged file is refused before that (not in the default list)
 #   stopped   the S3 server goes away: the status line and the Alert on it say that there are no backups any more, and also when the
 #             time cannot be read; with a fresh backup they say nothing (not in the default list, needs "backup")
 #   retained  storage.protectFromDeletion refuses to delete the claims and the namespace, also after helm uninstall and when switched
@@ -761,6 +761,41 @@ backup_alert() {
   printf '60\t%s\n360\t%s\n' "$2" "$2" | sh "$here/hack/alert-fires.sh" "$WORK/alerts.yaml" openbao-backup-old "$1"
 }
 
+# A store with something in it: RECORDS records of 64 KB and KEY_VERSIONS versions of the signing key, so that a backup is above 15 MB and
+# the client uploads it in parts. filler NS command...: bao in the active server, with a role made for this test by the administration role
+RECORDS=300; KEY_VERSIONS=5
+filler() {
+  local ns=$1 pod t; shift; pod=$(active_pod "$ns"); [ -n "$pod" ] || return 1
+  t=$(bao0 "$ns" "$pod" bao write -field=token auth/kubernetes/login role=e2e-filler jwt="$(kubectl create token openbao-admin -n "$ns" --duration=10m)") || return 1
+  bao0 "$ns" "$pod" env "BAO_TOKEN=$t" "$@"
+}
+fill() { # NS
+  local ns=$1 pod t v; pod=$(active_pod "$ns")
+  t=$(bao0 "$ns" "$pod" bao write -field=token auth/kubernetes/login role=admin jwt="$(kubectl create token openbao-admin -n "$ns" --duration=10m)") || return 1
+  bao0 "$ns" "$pod" env "BAO_TOKEN=$t" bao write sys/policies/acl/e2e-filler policy="path \"secret/data/e2e/*\" { capabilities = [\"create\", \"read\", \"update\"] } path \"sys/internal/ui/mounts/*\" { capabilities = [\"read\"] } path \"transit/keys/$KEY\" { capabilities = [\"read\"] } path \"transit/keys/$KEY/rotate\" { capabilities = [\"update\"] } path \"transit/sign/$KEY/*\" { capabilities = [\"update\"] }" >/dev/null || return 1
+  bao0 "$ns" "$pod" env "BAO_TOKEN=$t" bao write auth/kubernetes/role/e2e-filler bound_service_account_names=openbao-admin bound_service_account_namespaces="$ns" token_policies=e2e-filler token_ttl=20m >/dev/null || return 1
+  # shellcheck disable=SC2016
+  filler "$ns" sh -c 'i=1; while [ "$i" -le "$1" ]; do head -c 48000 /dev/urandom | base64 | tr -d "\n" > /tmp/v; bao kv put -mount=secret "e2e/record-$i" v=@/tmp/v >/dev/null || exit 1; i=$((i+1)); done; rm /tmp/v' sh "$RECORDS" || return 1
+  for v in $(seq 2 "$KEY_VERSIONS"); do filler "$ns" bao write -f "transit/keys/$KEY/rotate" >/dev/null || return 1; done
+}
+version_signs() { filler "$1" bao write -field=signature "transit/sign/$KEY/sha2-256" input="$MSG" marshaling_algorithm=asn1 key_version="$2" | cut -d: -f3 | base64 -d > "$3"; }   # NS VERSION FILE
+contents() { # NS PREFIX: the checksum of every record, and the public key of every version
+  # shellcheck disable=SC2016
+  filler "$1" sh -c 'i=1; while [ "$i" -le "$1" ]; do echo "$i $(bao kv get -mount=secret -field=v "e2e/record-$i" | sha256sum | cut -d" " -f1)"; i=$((i+1)); done' sh "$RECORDS" > "$2.records" || return 1
+  filler "$1" bao read -format=json "transit/keys/$KEY" | jq -S '.data.keys | map_values(.public_key)' > "$2.keys"
+  [ "$(cut -d' ' -f2 "$2.records" | sort -u | wc -l | tr -d ' ')" = "$RECORDS" ] && [ "$(jq length "$2.keys")" = "$KEY_VERSIONS" ]
+}
+same_contents() { # STEP NS: everything `contents` and the signatures of all versions said before
+  local v f; contents "$2" "$WORK/after" || fail "$1: the records or the key versions cannot all be read"
+  cmp -s "$WORK/before.records" "$WORK/after.records" || fail "$1: $(comm -13 <(sort "$WORK/before.records") <(sort "$WORK/after.records") | wc -l) records are not the ones from before"
+  cmp -s "$WORK/before.keys" "$WORK/after.keys" || fail "$1: the versions of the signing key are not the ones from before"
+  for v in $(seq 1 "$KEY_VERSIONS"); do
+    jq -r --arg v "$v" '.[$v]' "$WORK/after.keys" > "$WORK/v.pem"; version_signs "$2" "$v" "$WORK/v.der" || fail "$1: version $v of the key does not sign"
+    for f in "$WORK/before-$v.der" "$WORK/v.der"; do printf 'e2e head' | openssl dgst -sha256 -verify "$WORK/v.pem" -signature "$f" >/dev/null || fail "$1: version $v of the key: a signature does not verify"; done
+  done
+  log "$1: $RECORDS records unchanged; $KEY_VERSIONS versions of the key, each verifies its signature from before and signs a new one"
+}
+
 step_backup() {
   local ns=$NS_B i id new t0 obj v size t line created
   s3_server || fail "backup: control: the test S3 server does not work"
@@ -776,6 +811,8 @@ step_backup() {
   public_key "$ns" > "$WORK/b.pem"; signs "$ns" "$WORK/b.pem" || fail "backup: control: no signature"
   cp "$WORK/sig.der" "$WORK/b.der"
   t=$(consumer_token "$ns" krateo-audit-worm-seal consumer-audit-seal audit-worm-sign) && bao_as "$ns" "$t" kv put -mount=secret -cas=0 audit-worm/head seq=7 >/dev/null || fail "backup: control: the head record cannot be written"
+  fill "$ns" && contents "$ns" "$WORK/before" || fail "backup: control: the store cannot be filled"
+  for i in $(seq 1 "$KEY_VERSIONS"); do version_signs "$ns" "$i" "$WORK/before-$i.der" || fail "backup: control: version $i of the key does not sign"; done
   line=$(status_line "$ns") || fail "backup: the status Job wrote no line"; log "backup: before the first one: $line"
   [ "$(last_backup "$line")" = never ] || why_unknown "$ns"
   [ "$(last_backup "$line")" = never ] || fail "backup: no backup yet, but the status line does not say never"
@@ -802,7 +839,7 @@ step_backup() {
   s3 get --force "$obj" /tmp/newest >/dev/null && kubectl exec -n "$NS_3" s3-tools -- cat /tmp/newest > "$WORK/good.snap" </dev/null || fail "backup: the backup cannot be read back"
   size=$(wc -c < "$WORK/good.snap" | tr -d ' ')
   [ "$(sha256sum < "$WORK/good.snap" | cut -d' ' -f1)" = "$(kubectl exec -n "$NS_3" s3-tools -- sha256sum /tmp/newest </dev/null | cut -d' ' -f1)" ] || fail "backup: control: the copy of the backup was cut short"
-  log "backup: $obj, $size bytes"
+  log "backup: $obj, $size bytes"; [ "$size" -gt 15728640 ] || fail "backup: control: the backup is too small to be uploaded in parts"
 
   log "backup: all three volumes are deleted"
   for i in 0 1 2; do kubectl delete pvc "data-openbao-$i" -n "$ns" --wait=false >/dev/null; done
@@ -838,8 +875,9 @@ step_backup() {
   proves_same backup "$ns" "$id" "$WORK/b.pem" "$WORK/b.der"
   head_is() { local t; t=$(consumer_token "$ns" krateo-audit-worm-verify consumer-audit-verify audit-worm-sign) && [ "$(bao_as "$ns" "$t" read -format=json "$HEAD" | jq -r .data.data.seq)" = 7 ]; }
   retry 60 head_is || fail "backup: the head record is not the one from before"
+  same_contents backup "$ns"
   kubectl delete pod -n "$ns" -l app.kubernetes.io/component=server --wait=true >/dev/null
-  proves_same "backup, all restarted" "$ns" "$id" "$WORK/b.pem" "$WORK/b.der"
+  proves_same "backup, all restarted" "$ns" "$id" "$WORK/b.pem" "$WORK/b.der"; same_contents "backup, all restarted" "$ns"
   helm upgrade openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "backup: helm upgrade with the backup on again"
   kubectl set env cronjob/openbao-snapshot -n "$ns" S3CMD_EXTRA_FLAG="--region=us-east-1 --ca-certs=/openbao/tls/ca.crt" >/dev/null
   t0=$(date +%s); retry 300 backup_since "$ns" "$t0" || fail "backup: no backup of the restored store"
