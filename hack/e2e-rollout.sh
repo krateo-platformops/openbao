@@ -1150,7 +1150,7 @@ EOF
   log "login: no server answers the status job: how late is its line?"
   kubectl get networkpolicy openbao -n "$ns" -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields)' > "$WORK/netpol.json"
   jq '.spec.ingress = []' "$WORK/netpol.json" | kubectl replace -f - >/dev/null || fail "login: control: the network rule cannot be changed"; sleep 15
-  n=$(date +%s); p1=$(status_line "$ns") || fail "login: no status line while no server answers"
+  p1=$(status_line "$ns") || fail "login: no status line while no server answers"
   n=$(($(date -d "$(jq -r .time <<< "$p1")" +%s) - $(date -d "$(kubectl get job e2e-status -n "$ns" -o jsonpath='{.metadata.creationTimestamp}')" +%s)))
   kubectl replace -f "$WORK/netpol.json" >/dev/null
   log "login: the line came $n s after the start of the Job: $p1"
@@ -1191,6 +1191,8 @@ step_certificate() {
   [ "$(date +%s)" -lt "$end" ] || fail "certificate: control: the upgrade took longer than the certificate is valid"
   line=$(cert_line "$ns") || fail "certificate: no line about the certificate"; log "certificate: $line"
   [ "$(jq -r .level <<< "$line")" = WARN ] && [ "$(cert_alert "$line")" = fires ] || fail "certificate: near its end and the Alert stays quiet"
+  [ "$(jq -r .days_left <<< "$line")" = 0 ] && [ "$(date +%s)" -lt "$end" ] || fail "certificate: control: the certificate had already expired when the Alert fired"
+  log "certificate: the Alert fires $((end - $(date +%s))) s before the end"
   u=$(uids "$ns"); left=$((end + 720 - $(date +%s))); log "certificate: waiting until 12 minutes after its end, $left s"; sleep "$left"
   [ "$(uids "$ns")" = "$u" ] && all_unsealed "$ns" && signs "$ns" "$WORK/l.pem" || { server_state "$ns"; fail "certificate: the running store did not go on after the certificate's end"; }
   line=$(cert_line "$ns"); log "certificate: 12 minutes after its end all three servers are open and sign: $line"
