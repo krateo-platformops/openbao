@@ -336,6 +336,9 @@ backup:
     host: ""
     bucket: ""
     uri: ""
+    # The region requests are signed for, for example eu-west-1. Empty: the client asks the store for the bucket's region, which not
+    # every S3 compatible store answers. Set it wherever the store has a region.
+    region: ""
     expireDays: 14
     # Existing Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Empty is refused unless
     # backup.serviceAccountAnnotations is set (a role for the snapshot ServiceAccount) or ambientIdentity is true.

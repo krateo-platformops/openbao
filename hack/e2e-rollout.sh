@@ -653,7 +653,7 @@ proves_same() {
   printf 'e2e head' | openssl dgst -sha256 -verify "$WORK/now.pem" -signature "$5" >/dev/null || fail "$1: the signature from before does not verify"
   signs "$2" "$4" || fail "$1: no valid new signature"
 }
-s3() { kubectl exec -n "$NS_3" s3-tools -- s3cmd --host="$S3_HOST" --host-bucket=backups --ca-certs=/ca/ca.crt "$@" </dev/null; }
+s3() { kubectl exec -n "$NS_3" s3-tools -- s3cmd --region=us-east-1 --host="$S3_HOST" --host-bucket=backups --ca-certs=/ca/ca.crt "$@" </dev/null; }
 s3_server() {
   kubectl create namespace "$NS_3" >/dev/null
   kubectl create secret generic s3-login -n "$NS_3" --from-literal=AWS_ACCESS_KEY_ID=e2eaccess --from-literal=AWS_SECRET_ACCESS_KEY="$(openssl rand -hex 16)" >/dev/null
@@ -750,10 +750,11 @@ step_backup() {
   s3_server || fail "backup: control: the test S3 server does not work"
   store_namespace "$ns"
   kubectl get secret s3-login -n "$NS_3" -o json | jq '{apiVersion,kind,type,metadata:{name:"backup-login"},data}' | kubectl apply -n "$ns" -f - >/dev/null
-  { selfinit_values; printf 'backup: {enabled: true, schedule: "* * * * *", s3: {host: "%s", bucket: backups, uri: "s3://backups/store/", credentialsSecretName: backup-login}}\n' "$S3_HOST"; } > "$WORK/values-b.yaml"
+  { selfinit_values; printf 'backup: {enabled: true, schedule: "* * * * *", s3: {host: "%s", region: us-east-1, bucket: backups, uri: "s3://backups/store/", credentialsSecretName: backup-login}}\n' "$S3_HOST"; } > "$WORK/values-b.yaml"
   helm install openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --set backup.schedule="17 3 29 2 *" --wait --timeout 15m >/dev/null || fail "backup: helm install"
-  # the only thing changed: the test server's certificate comes from the test CA, which the image does not know
-  kubectl set env cronjob/openbao-snapshot -n "$ns" S3CMD_EXTRA_FLAG=--ca-certs=/openbao/tls/ca.crt >/dev/null
+  # the only thing changed: the test server's certificate comes from the test CA, which the image does not know. The chart's own flag stays.
+  v=$(kubectl get cm openbao-snapshot -n "$ns" -o jsonpath='{.data.S3CMD_EXTRA_FLAG}'); [ "$v" = --region=us-east-1 ] || fail "backup: the region does not reach the job: $v"
+  kubectl set env cronjob/openbao-snapshot -n "$ns" S3CMD_EXTRA_FLAG="$v --ca-certs=/openbao/tls/ca.crt" >/dev/null
   retry 300 all_unsealed "$ns" || fail "backup: the store did not open"
   id=$(cluster_ids "$ns"); case "$id" in *none*|*" "?*) fail "backup: control: no single store: $id";; esac
   public_key "$ns" > "$WORK/b.pem"; signs "$ns" "$WORK/b.pem" || fail "backup: control: no signature"
@@ -909,6 +910,8 @@ EOF
     kubectl delete namespace "$ns-other" --dry-run=server >/dev/null || fail "retained: $1: the rule also refuses another namespace"
     log "retained: $1: the three claims and the namespace are refused, other claims and another namespace are not"
   }
+  # the objects themselves: for a moment after their deletion the API server still refuses, so a refusal alone proves nothing
+  rule_stays() { kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding openbao-keep-store >/dev/null 2>&1 || fail "retained: $1: the rule is gone"; }
   protected "option on"
   [ "$(kubectl get pvc -n "$ns" -l app.kubernetes.io/name=openbao -o name | wc -l | tr -d ' ')" = 3 ] || fail "retained: control: the label does not name the three claims"
   log "retained: the same release in another namespace is refused, nothing of it is created"
@@ -919,14 +922,14 @@ EOF
   [ -z "$(kubectl get statefulset,pvc,pod -n "$ns-elsewhere" -o name)" ] || fail "retained: the refused installation left servers or claims"
   kubectl delete namespace "$ns-elsewhere" --wait=false >/dev/null
   helm uninstall openbao -n "$ns" --wait >/dev/null
-  protected "after helm uninstall"
+  rule_stays "after helm uninstall"; protected "after helm uninstall"
   # once for real, not as a dry run
   by_rule "this claim" kubectl delete pvc data-openbao-0 -n "$ns" --wait=false || fail "retained: after helm uninstall the claim was deleted"
   by_rule "this namespace" kubectl delete namespace "$ns" --wait=false || fail "retained: after helm uninstall the namespace was deleted"
   helm install openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --set storage.protectFromDeletion=true --wait --timeout 15m > "$WORK/r.out" 2>&1 || { tail -n 5 "$WORK/r.out"; fail "retained: helm install next to the rule that stayed"; }
   proves_same "retained, installed again" "$ns" "$id" "$WORK/r.pem" "$WORK/r.der"
   helm upgrade openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "retained: helm upgrade without the option"
-  protected "option off again"
+  rule_stays "option off again"; protected "option off again"
   kubectl delete pvc data-openbao-3 unrelated -n "$ns" --wait=false >/dev/null; kubectl delete namespace "$ns-other" --wait=false >/dev/null
 
   log "retained: an administrator removes the rule, then the whole namespace is deleted"

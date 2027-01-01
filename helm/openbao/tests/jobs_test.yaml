@@ -91,6 +91,25 @@ tests:
     asserts:
       - equal: {path: 'spec.jobTemplate.spec.template.spec.containers[0].image', value: "ghcr.io/openbao/openbao-snapshot-agent:0.4.5@sha256:ef2c80770e30bba3fcf4d7911cb829607efcea7e7c1a917210c9fa1ba55a8249"}
       - contains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: bucket-creds, key: AWS_ACCESS_KEY_ID}}}}
+  - it: backup signs for the region that is set
+    template: templates/backup-cronjob.yaml
+    values: [../ci/values-full.yaml]
+    set: {backup.s3.region: eu-west-1}
+    documentIndex: 0
+    asserts:
+      - equal: {path: data.S3CMD_EXTRA_FLAG, value: "--region=eu-west-1"}
+  - it: backup without a region passes no flag
+    template: templates/backup-cronjob.yaml
+    values: [../ci/values-full.yaml]
+    documentIndex: 0
+    asserts:
+      - exists: {path: data.S3_HOST}
+      - notExists: {path: data.S3CMD_EXTRA_FLAG}
+  - it: backup refuses a region that carries another flag
+    template: templates/backup-cronjob.yaml
+    values: [../ci/values-full.yaml]
+    set: {backup.s3.region: "eu-west-1 --no-check-certificate"}
+    asserts: [{failedTemplate: {}}]
   - it: the KMS plugin artifacts are absent by default
     template: templates/kms-plugin.yaml
     asserts:

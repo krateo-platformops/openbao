@@ -445,7 +445,7 @@ the KMIP port to any destination (give it cidrs or namespaces to narrow it), and
 
 `backup.enabled` (default `false`) runs a CronJob using the upstream `openbao-snapshot-agent` image: it logs in with Kubernetes auth
 (role `snapshot`, created at init, read-only on `sys/storage/raft/snapshot`), takes a raft snapshot, uploads it to
-the S3-compatible bucket in `backup.s3.*`, and expires old snapshots after `backup.s3.expireDays`. S3 credentials come
+the S3-compatible bucket in `backup.s3.*`, and expires old snapshots after `backup.s3.expireDays`. `backup.s3.region` is the region the requests are signed for; without it the client asks the store, and a store that checks the region strictly or does not answer refuses the upload. S3 credentials come
 from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) or from
 workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
 seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
