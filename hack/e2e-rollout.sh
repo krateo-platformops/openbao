@@ -727,6 +727,33 @@ EOF
   echo "[s3] what the server says:"; kubectl logs -n "$NS_3" deploy/s3 --tail=25 2>&1 | cut -c1-240 | sed 's/^/[s3] /'
   return 1
 }
+# s3_admin METHOD PATH?QUERY BODY-FILE: one signed call to the test S3 server's own interface for logins, from this machine through a port-forward
+s3_admin() {
+  local pf rc=0 i
+  kubectl get secret s3-tls -n "$NS_3" -o jsonpath='{.data.ca\.crt}' | base64 -d > "$WORK/s3-ca.crt"
+  kubectl port-forward -n "$NS_3" svc/s3 19000:9000 > "$WORK/s3-pf.log" 2>&1 & pf=$!
+  for i in $(seq 1 30); do grep -q 'Forwarding from' "$WORK/s3-pf.log" && break; sleep 1; done
+  # the login of the owner goes in over standard input, not as an argument
+  printf 'user = "e2eaccess:%s"\n' "$(kubectl get secret s3-login -n "$NS_3" -o jsonpath='{.data.AWS_SECRET_ACCESS_KEY}' | base64 -d)" \
+    | curl -K - -sS --fail-with-body --max-time 30 --aws-sigv4 aws:amz:us-east-1:s3 --cacert "$WORK/s3-ca.crt" --connect-to "$S3_HOST:127.0.0.1:19000" \
+      -X "$1" -H 'Content-Type: application/json' --data-binary @"$3" "https://$S3_HOST/rustfs/admin/v3/$2" > "$WORK/s3-admin.out" 2>&1 || { rc=1; echo "[s3] $1 ${2%%\?*}: $(head -c 300 "$WORK/s3-admin.out")"; }
+  kill "$pf" 2>/dev/null || true; wait "$pf" 2>/dev/null || true
+  return $rc
+}
+# s3_login add NAME PASSWORD | remove NAME: a login at the test S3 server that may read, write and list the backups but is forbidden to delete
+s3_login() {
+  local f=$WORK/s3-body rc=0; : > "$f"
+  if [ "$1" = remove ]; then s3_admin DELETE "remove-user?accessKey=$2" "$f"; return; fi
+  cat > "$f" <<'EOF'
+{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::backups"]},
+ {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],"Resource":["arn:aws:s3:::backups/*"]},
+ {"Effect":"Deny","Action":["s3:DeleteObject","s3:DeleteObjectVersion","s3:DeleteBucket","s3:PutLifecycleConfiguration"],"Resource":["arn:aws:s3:::backups","arn:aws:s3:::backups/*"]}]}
+EOF
+  s3_admin PUT "add-canned-policy?name=nodelete" "$f" || return 1
+  printf '{"secretKey":"%s","status":"enabled"}' "$3" > "$f"; s3_admin PUT "add-user?accessKey=$2" "$f" || rc=1; : > "$f"; [ "$rc" = 0 ] || return 1
+  s3_admin PUT "set-user-or-group-policy?isGroup=false&policyName=nodelete&userOrGroup=$2" "$f"
+}
 # backup_since NS EPOCH: a scheduled snapshot Job that STARTED after that moment has succeeded
 backup_since() {
   kubectl get job -n "$1" -o json | jq -e --argjson t "$2" '[.items[] | select((.metadata.ownerReferences // [])[0].name == "openbao-snapshot" and .status.succeeded == 1 and (.status.startTime | fromdate) > $t)] | length > 0' >/dev/null
