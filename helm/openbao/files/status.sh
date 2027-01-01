@@ -9,16 +9,19 @@ export BAO_CLIENT_TIMEOUT=10s BAO_MAX_RETRIES=0
 # One JSON line at every run, also when all is well: what a log-based alert reads. It is printed by this first container,
 # before the ConfigMap is written. status: ok | problem (a pod sealed or unreachable) | unknown (this Job could not ask:
 # no numbers then, never zeros). Every number is checked before it is printed. With backups on the line also carries
-# last_backup, from last-backup.sh: a UTC time, never, or unknown (also when that file is missing or says anything else).
+# last_backup, from last-backup.sh: a UTC time, never, or unknown (also when that file is missing or says anything else). Only
+# with never, backup_cronjob_created says since when there could have been one.
 is_number() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 backup_field=
 if [ "${BACKUP_ENABLED:-false}" = true ]; then
+  is_time() { case "$1" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;; *) return 1 ;; esac; }
   last_backup=$(cat "$OUT_DIR/last-backup" 2>/dev/null) || last_backup=unknown
-  case "$last_backup" in
-    never|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
-    *) last_backup=unknown ;;
-  esac
+  created=
+  case "$last_backup" in "never "*) created=${last_backup#never }; last_backup=never ;; esac
+  if [ "$last_backup" = never ]; then is_time "$created" || last_backup=unknown
+  else is_time "$last_backup" || last_backup=unknown; fi
   backup_field=",\"last_backup\":\"$last_backup\""
+  [ "$last_backup" != never ] || backup_field="$backup_field,\"backup_cronjob_created\":\"$created\""
 fi
 printed=0
 status_line() { # ok|problem SEALED UNREACHABLE  |  unknown

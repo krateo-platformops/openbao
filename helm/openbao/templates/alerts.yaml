@@ -38,10 +38,11 @@ spec:
 {{- end }}
 {{- if .Values.backup.enabled }}
 ---
-{{- /* last_backup in the same line: a UTC time, never, or unknown. Whatever is not a time counts as too old, so "could not
+{{- /* last_backup in the same line: a UTC time, never, or unknown. With never the age of the CronJob counts, so a new
+installation is quiet until its first backup is overdue. Whatever is not a time counts as too old, so "could not
 read it" is never taken for a good backup. Two runs in a row, like the first Alert. Lines without the field (written before
 backups were on) are left out. */ -}}
-{{- $old := printf "(SELECT countIf(ifNull(parseDateTimeBestEffortOrNull(b), toDateTime(0)) < now() - INTERVAL %d SECOND) FROM (SELECT argMax(JSONExtractString(Body, 'last_backup'), Timestamp) AS b FROM otel_logs WHERE hasAllTokens(lower(Body), ['openbao', 'status']) AND JSONExtractString(Body, 'msg') = 'openbao status' AND JSONHas(Body, 'last_backup') AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = '' AND Timestamp >= now() - INTERVAL 86400 SECOND GROUP BY toStartOfFiveMinutes(Timestamp) ORDER BY toStartOfFiveMinutes(Timestamp) DESC LIMIT 2)) = 2" (int .Values.alerts.backupMaxAgeSeconds) .Release.Namespace }}
+{{- $old := printf "(SELECT countIf(ifNull(parseDateTimeBestEffortOrNull(b), toDateTime(0)) < now() - INTERVAL %d SECOND) FROM (SELECT argMax(JSONExtractString(Body, if(JSONExtractString(Body, 'last_backup') = 'never', 'backup_cronjob_created', 'last_backup')), Timestamp) AS b FROM otel_logs WHERE hasAllTokens(lower(Body), ['openbao', 'status']) AND JSONExtractString(Body, 'msg') = 'openbao status' AND JSONHas(Body, 'last_backup') AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = '' AND Timestamp >= now() - INTERVAL 86400 SECOND GROUP BY toStartOfFiveMinutes(Timestamp) ORDER BY toStartOfFiveMinutes(Timestamp) DESC LIMIT 2)) = 2" (int .Values.alerts.backupMaxAgeSeconds) .Release.Namespace }}
 apiVersion: observability.krateo.io/v1alpha1
 kind: Alert
 metadata:
@@ -55,6 +56,6 @@ spec:
   threshold: 1
   thresholdType: above
   interval: 15m
-  description: {{ printf "Two runs of the status job in a row: the last successful backup of the key store is more than %d seconds old, there has never been one, or the job could not find out. last_backup in the last status lines says which; the cause is in the log of the newest Job of the CronJob %s-snapshot (README)." (int .Values.alerts.backupMaxAgeSeconds) (include "openbao.fullname" .) | quote }}
+  description: {{ printf "Two runs of the status job in a row: the last successful backup of the key store is more than %d seconds old, or there is still none that long after the backup was set up, or the job could not find out. last_backup in the last status lines says which; the cause is in the log of the newest Job of the CronJob %s-snapshot (README)." (int .Values.alerts.backupMaxAgeSeconds) (include "openbao.fullname" .) | quote }}
 {{- end }}
 {{- end }}

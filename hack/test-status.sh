@@ -45,11 +45,12 @@ backup() { # NAME STATES FILE-CONTENT(- for no file) EXPECTED-REST-OF-LINE
   [ "$(grep '^lastBackup=' "$t/out/status.env" 2>/dev/null)" = "lastBackup=$want" ] || { echo "FAIL $1: the status values do not say lastBackup=$want"; rc=1; }
 }
 backup "backup: a time" "ok ok ok" 2027-01-01T06:17:09Z "$ok3,\"last_backup\":\"2027-01-01T06:17:09Z\"}"
-backup "backup: never" "ok ok ok" never "$ok3,\"last_backup\":\"never\"}"
+backup "backup: never" "ok ok ok" "never 2027-01-01T00:00:00Z" "$ok3,\"last_backup\":\"never\",\"backup_cronjob_created\":\"2027-01-01T00:00:00Z\"}"
+backup "backup: never, since an unknown time" "ok ok ok" never "$ok3,\"last_backup\":\"unknown\"}"
 backup "backup: not read" "ok ok ok" unknown "$ok3,\"last_backup\":\"unknown\"}"
 backup "backup: no file" "ok ok ok" - "$ok3,\"last_backup\":\"unknown\"}"
 backup "backup: not a time" "ok ok ok" '2027","status":"ok' "$ok3,\"last_backup\":\"unknown\"}"
-backup "backup: servers could not be asked" "nodns nodns nodns" never "\"level\":\"WARN\",$m,\"status\":\"unknown\",\"last_backup\":\"never\"}"
+backup "backup: servers could not be asked" "nodns nodns nodns" "never 2027-01-01T00:00:00Z" "\"level\":\"WARN\",$m,\"status\":\"unknown\",\"last_backup\":\"never\",\"backup_cronjob_created\":\"2027-01-01T00:00:00Z\"}"
 rm -f "$t/out/status.env"; echo never > "$t/out/last-backup"; check "backups off: no field" "ok ok ok" "$t/ca.crt" "$ok3}"
 if grep -q '^lastBackup=' "$t/out/status.env"; then echo "FAIL backups off: the status values carry lastBackup"; rc=1; fi
 
@@ -69,8 +70,9 @@ last() { # NAME ANSWER EXPECTED
   got=$(cat "$t/out/last-backup" 2>/dev/null || true)
   if [ "$got" = "$3" ]; then echo "ok   $1: $got"; else echo "FAIL $1: got '$got'"; rc=1; fi
 }
-last "last backup: a time" "rel-snapshot=2027-01-01T06:17:09Z" 2027-01-01T06:17:09Z
-last "last backup: none yet" "rel-snapshot=" never
+last "last backup: a time" "rel-snapshot=2027-01-01T00:00:00Z=2027-01-01T06:17:09Z" 2027-01-01T06:17:09Z
+last "last backup: none yet" "rel-snapshot=2027-01-01T00:00:00Z=" "never 2027-01-01T00:00:00Z"
+last "last backup: no creation time" "rel-snapshot==" unknown
 last "last backup: may not read" refused unknown
 last "last backup: no CronJob" absent unknown
 last "last backup: an empty answer" "" unknown

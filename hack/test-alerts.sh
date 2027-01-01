@@ -6,8 +6,9 @@ c=$("$here/hack/stamp.sh"); t=$(mktemp -d)
 helm template openbao "$c" -n ns -f "$c/ci/values-full.yaml" --set alerts.enabled=true -s templates/alerts.yaml > "$t/alerts.yaml" </dev/null
 rc=0
 at() { date -u -d "@$(($(date +%s) - $1))" +%FT%TZ; }   # the time that many seconds ago
-line() { # AGE STATUS LAST-BACKUP (- leaves the field out)
-  if [ "$3" = - ]; then b=; else b=",\"last_backup\":\"$3\""; fi
+line() { # AGE STATUS LAST-BACKUP (- leaves the field out; "never TIME" also says when the CronJob was created)
+  if [ "$3" = - ]; then b=; else b=",\"last_backup\":\"${3%% *}\""; fi
+  case "$3" in "never "*) b="$b,\"backup_cronjob_created\":\"${3#never }\"" ;; esac
   printf '%s\t{"time":"x","level":"INFO","msg":"openbao status","status":"%s"%s}\n' "$1" "$2" "$b"
 }
 check() { # NAME ALERT EXPECTED < lines
@@ -19,17 +20,20 @@ fresh=$(at 3600); late=$(at 46000); old=$(at 47400)
 two "$fresh" "$fresh" | check "a fresh backup" backup-old quiet
 two "$late" "$late" | check "just below the limit" backup-old quiet
 two "$old" "$old" | check "just above the limit" backup-old fires
-two never never | check "never a backup" backup-old fires
+two "never $fresh" "never $fresh" | check "a new CronJob without a backup" backup-old quiet
+two "never $late" "never $late" | check "no backup yet, just below the limit" backup-old quiet
+two "never $old" "never $old" | check "an old CronJob without a backup" backup-old fires
+two never never | check "never, without the CronJob's age" backup-old fires
 two unknown unknown | check "could not find out" backup-old fires
 two "" "" | check "an empty value" backup-old fires
 two nonsense nonsense | check "not a time" backup-old fires
 two unknown "$old" | check "two different reasons" backup-old fires
 two unknown "$fresh" | check "one run could not find out" backup-old quiet
-two "$fresh" never | check "the first backup has come" backup-old quiet
-two never - | check "one line only carries the field" backup-old quiet
+two "$fresh" "never $old" | check "the first backup has come" backup-old quiet
+two "never $old" - | check "one line only carries the field" backup-old quiet
 two - - | check "lines without the field" backup-old quiet
-two never never | sed 's/openbao status/another status/' | check "lines of something else" backup-old quiet
-two never never | check "a missing backup is not a closed store" sealed quiet
+two "never $old" "never $old" | sed 's/openbao status/another status/' | check "lines of something else" backup-old quiet
+two "never $old" "never $old" | check "a missing backup is not a closed store" sealed quiet
 { line 60 problem "$fresh"; line 360 unknown "$fresh"; } | check "two bad runs" sealed fires
 { line 60 ok "$fresh"; line 360 problem "$fresh"; } | check "one bad run" sealed quiet
 two "$fresh" "$fresh" | check "lines come" status-silent quiet

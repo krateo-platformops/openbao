@@ -139,6 +139,7 @@ mutate "selfInit and csr: phase 1 writes no mark" selfinit_csr_test.yaml templat
 # the last backup, and the rule that keeps the store
 K=keep_store_test.yaml; KT=templates/keep-store.yaml; LB=last_backup_test.yaml
 mutate "backup: an unreadable time is too old" alerts_test.yaml templates/alerts.yaml 'ifNull(parseDateTimeBestEffortOrNull(b), toDateTime(0))' 'parseDateTimeBestEffortOrNull(b)'
+mutate "backup: never counts from the CronJob" alerts_test.yaml templates/alerts.yaml "= 'never', 'backup_cronjob_created'" "= 'never', 'last_backup'"
 mutate "backup: the age is the value's"      alerts_test.yaml templates/alerts.yaml '= 2" (int .Values.alerts.backupMaxAgeSeconds) .Release.Namespace' '= 2" 46800 .Release.Namespace'
 mutate "backup: the right names one CronJob" $LB templates/rbac.yaml 'resourceNames: [{{ printf "%s-snapshot" $fn | quote }}]' 'resourceNames: []'
 mutate "backup: no right without backups"    $LB templates/rbac.yaml '{{- if .Values.backup.enabled }}

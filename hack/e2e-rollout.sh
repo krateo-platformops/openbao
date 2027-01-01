@@ -743,7 +743,7 @@ backup_alert() {
 }
 
 step_backup() {
-  local ns=$NS_B i id new t0 obj v size t line
+  local ns=$NS_B i id new t0 obj v size t line created
   s3_server || fail "backup: control: the test S3 server does not work"
   store_namespace "$ns"
   kubectl get secret s3-login -n "$NS_3" -o json | jq '{apiVersion,kind,type,metadata:{name:"backup-login"},data}' | kubectl apply -n "$ns" -f - >/dev/null
@@ -758,7 +758,15 @@ step_backup() {
   t=$(consumer_token "$ns" krateo-audit-worm-seal consumer-audit-seal audit-worm-sign) && bao_as "$ns" "$t" kv put -mount=secret -cas=0 audit-worm/head seq=7 >/dev/null || fail "backup: control: the head record cannot be written"
   line=$(status_line "$ns") || fail "backup: the status Job wrote no line"; log "backup: before the first one: $line"
   [ "$(last_backup "$line")" = never ] || fail "backup: no backup yet, but the status line does not say never"
-  [ "$(backup_alert "$ns" "$line")" = fires ] || fail "backup: the Alert does not fire although there has never been a backup"
+  created=$(kubectl get cronjob openbao-snapshot -n "$ns" -o jsonpath='{.metadata.creationTimestamp}')
+  [ "$(jq -r .backup_cronjob_created <<< "$line")" = "$created" ] || fail "backup: the status line does not say when the CronJob was created, $created"
+  # the CronJob is made before helm waits for the servers: an installation of more than 10 minutes breaks this test, not the chart
+  t=$(($(date -d "$created" +%s) + 590 - $(date +%s))); [ "$t" -gt 0 ] || fail "backup: control: the CronJob is already too old to be a new one"
+  [ "$(backup_alert "$ns" "$line")" = quiet ] || fail "backup: the Alert fires on a new installation before its first backup is overdue"
+  log "backup: new and without a backup: quiet; waiting until the first one is overdue"; sleep $((t + 15))
+  line=$(status_line "$ns") || fail "backup: the status Job wrote no line"; log "backup: overdue: $line"
+  [ "$(last_backup "$line")" = never ] || fail "backup: control: there is a backup already"
+  [ "$(backup_alert "$ns" "$line")" = fires ] || fail "backup: the Alert does not fire although the first backup is overdue"
   kubectl create job first --from=cronjob/openbao-snapshot -n "$ns" >/dev/null; kubectl wait --for=condition=Complete job/first -n "$ns" --timeout=180s >/dev/null || fail "backup: the first backup, started by hand, did not succeed"
   by_hand() { [ -n "$(last_success "$ns")" ]; }
   retry 60 by_hand || fail "backup: a backup started by hand is not counted as the last one"

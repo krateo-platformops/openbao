@@ -82,18 +82,18 @@ Nothing watches the key store there then. After a new installation the Alert for
 ### The last backup
 
 With `backup.enabled` the same line carries `last_backup`: the UTC time of the last successful backup, `never`, or `unknown` when
-the status job could not read it. The ConfigMap has it as `lastBackup`. With `alerts.enabled` the Alert `<release>-backup-old` fires
-when two runs in a row say that it is older than `alerts.backupMaxAgeSeconds`, `never` or `unknown`. The default, 13 hours, is
+the status job could not read it. With `never` the line also says when the backup CronJob was created (`backup_cronjob_created`). The ConfigMap has it as `lastBackup`. With `alerts.enabled` the Alert `<release>-backup-old` fires
+when two runs in a row say that it is older than `alerts.backupMaxAgeSeconds` or `unknown`, or still `never` that long after the CronJob was created. The default, 13 hours, is
 a bit more than twice the default schedule of 6 hours: one failed run raises nothing, two do. Set it to match your `backup.schedule`.
 
-The first scheduled backup of a new installation can be hours away, and the Alert fires until there is one. Start it by hand:
+The first scheduled backup of a new installation can be hours away. We recommend to start it by hand before the store holds anything that matters; it also shows at once whether the bucket and its login work:
 
 ```sh
 kubectl create job first-backup --from=cronjob/<release>-snapshot -n <ns>
 ```
 
 The time is the CronJob's own. A CronJob that was deleted and created again (also by `helm uninstall` and a new installation) starts at `never`,
-whatever is in the bucket. It says that the upload succeeded, not that the file can be restored: test a restore.
+whatever is in the bucket, and its age starts again too. It says that the upload succeeded, not that the file can be restored: test a restore.
 
 ## Keeping the volumes
 

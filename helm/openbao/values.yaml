@@ -284,8 +284,8 @@ alerts:
   # Where the container logs are not collected, leave alerts.enabled off: this one would fire permanently there.
   silentEnabled: true
   silentAfterSeconds: 1200
-  # With backup.enabled a third Alert fires when the last successful backup is older than this, when there has never been one,
-  # or when the job could not find out. Keep it a bit above twice the interval of backup.schedule (default: 13 h for 6 h).
+  # With backup.enabled a third Alert fires when the last successful backup is older than this, when there is still none this long
+  # after the backup CronJob was created, or when the job could not find out. Keep it a bit above twice the interval of backup.schedule (default: 13 h for 6 h).
   backupMaxAgeSeconds: 46800
 
 # helm test: sign + verify through a probe key with a probe consumer, plus a refused outsider.

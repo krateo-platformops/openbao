@@ -452,8 +452,8 @@ seal key, so back the seal key up by the provider's means too. Test a restore be
 
 The status job reports when the last backup succeeded, from the CronJob's own `status.lastSuccessfulTime`: a container with kubectl
 reads it before the one that prints the line, because the OpenBao image has no kubectl. Its Role names that one CronJob (`get`,
-by name). Every answer that is not a time of that CronJob is `unknown`, and the Alert treats `unknown` and `never` like a backup that
-is too old. The state of the servers in the same line does not depend on it. The reclaim policy of the volumes is not reported: reading it needs a
+by name). Every answer that is not a time of that CronJob is `unknown`, and the Alert treats `unknown` like a backup that
+is too old. With `never` it goes by the age of the CronJob, so a new installation raises nothing before its first backup is overdue. The state of the servers in the same line does not depend on it. The reclaim policy of the volumes is not reported: reading it needs a
 cluster-wide right on PersistentVolumes, too much for this job.
 
 `storage.protectFromDeletion` is an admission policy and not a finalizer or an RBAC rule: it holds for every caller, also for

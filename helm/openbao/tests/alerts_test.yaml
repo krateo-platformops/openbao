@@ -46,10 +46,10 @@ tests:
       - equal: {path: metadata.name, value: openbao-backup-old}
       - matchRegex: {path: spec.where, pattern: "INTERVAL 46800 SECOND\\)"}
       - matchRegex: {path: spec.where, pattern: "ifNull\\(parseDateTimeBestEffortOrNull\\(b\\), toDateTime\\(0\\)\\) <"}
-      - matchRegex: {path: spec.where, pattern: "JSONExtractString\\(Body, 'last_backup'\\)"}
+      - matchRegex: {path: spec.where, pattern: "if\\(JSONExtractString\\(Body, 'last_backup'\\) = 'never', 'backup_cronjob_created', 'last_backup'\\)"}
       - matchRegex: {path: spec.where, pattern: "LIMIT 2\\)\\) = 2$"}
       - matchRegex: {path: spec.where, pattern: "'krateo-system'"}
-      - matchRegex: {path: spec.description, pattern: "46800 seconds old, there has never been one, or the job could not find out.*openbao-snapshot"}
+      - matchRegex: {path: spec.description, pattern: "46800 seconds old, or there is still none that long after the backup was set up, or the job could not find out.*openbao-snapshot"}
       - equal: {path: spec.thresholdType, value: above}
   - it: the age of the backup can be set
     values: [../ci/values-full.yaml]
