@@ -1089,7 +1089,7 @@ login_state() { kubectl get externalsecret openbao-backup-login -n "$NS_L" -o js
 login_phase_two() { helm upgrade openbao "$CHART" -n "$NS_L" -f "$WORK/values-l1.yaml" -f "$WORK/values-l2.yaml" -f "$EXAMPLE" --set-file unseal.kmip.csr.certificate="${1:-$WORK/l-cert.pem}" --wait --timeout 15m > "$WORK/l.out" 2>&1; }
 uids() { echo "$(uid "$1" 0) $(uid "$1" 1) $(uid "$1" 2)"; }
 step_login() {
-  local ns=$NS_L p1 p2 n u obj
+  local ns=$NS_L p1 p2 n u obj line
   kubectl get namespace "$NS_3" >/dev/null 2>&1 || s3_server || fail "login: control: the test S3 server does not work"
   p1=$(openssl rand -hex 16); p2=$(openssl rand -hex 16); s3_login add store-one "$p1" || fail "login: control: no login at the test S3 server"
   helm install external-secrets oci://ghcr.io/external-secrets/charts/external-secrets --version "$ESO_VERSION" -n external-secrets --create-namespace --wait --timeout 8m >/dev/null || fail "login: control: external-secrets"
@@ -1151,7 +1151,10 @@ EOF
 
   log "login: the store refuses the login"
   s3_login remove store-two || fail "login: control: the login cannot be removed"
+  obj=$(last_success "$ns"); [ -n "$obj" ] || fail "login: control: no backup has succeeded so far"
   ! backup_job "$ns" by-hand-4 || fail "login: control: the backup goes through with a login that does not exist"
+  line=$(status_line "$ns") || fail "login: no status line"; log "login: refused, the last good backup stays $obj: $line"
+  [ "$(last_backup "$line")" = "$obj" ] || fail "login: after a refused login the status line does not carry the time of the last good backup"
   sed 's/^/[login] /' "$WORK/backup.log" | tail -n 2 | cut -c1-240
   kubectl delete secret openbao-backup-login -n "$ns" >/dev/null; sleep 30
   ! kubectl get secret openbao-backup-login -n "$ns" >/dev/null 2>&1 || fail "login: control: the Secret is back"

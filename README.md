@@ -439,6 +439,10 @@ hack/test.sh        # lint + render every unseal mode + no-key-material grep + h
 
 `helm test <release>` runs the conformance probe against a live release.
 
+`hack/e2e-rollout.sh` ends with a search for secrets in the logs of every container that ran. Two things it does not cover: the container of the optional
+API server plugin (`kmsPlugin.enabled`), which runs in no end-to-end test, and the seal modes that only `hack/e2e.sh` tests. Before the plugin is switched on
+anywhere, a run with it and this search comes first.
+
 ## Release
 
 Chart version is stamped from a bare-semver tag (`Chart.yaml` carries the `CHART_VERSION` placeholder).
