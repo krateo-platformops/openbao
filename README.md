@@ -365,6 +365,7 @@ outcomes:
   Confirm a store you initialised by hand before you switch `selfInit` on, and it is never judged: `kubectl create configmap <release>-initialised -n <ns> --from-literal=initialised-by=hand`
 * **A peer was killed while joining**: it stays at "cluster already has state" and does not open; the store itself is fine. Check first that the other pods
   are open (`bao status`) and take a snapshot. Then delete that one peer's volume and the pod, never those of a second one, and run `helm upgrade` so that the mark Job runs.
+  If both other pods are stuck and `<release>-0` is open: the same, one after the other. Touch the second peer only when the first one is open (`Sealed false`).
 
 A stuck peer and a half-made store can look alike (a pod at "cluster already has state"). One sign-in on an open pod tells them
 apart; it prints the policies of the role, never a token:
