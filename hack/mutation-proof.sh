@@ -148,6 +148,7 @@ mutate "keep: off by default"                $K $KT 'and .Values.storage.protect
 mutate "keep: one namespace only"            $K $KT 'matchLabels: {"kubernetes.io/metadata.name": {{ $ns | quote }}}' 'matchLabels: {}'
 mutate "keep: every server's claim"          $K $KT 'until (int .Values.replicas)' 'until 3'
 mutate "keep: the namespace too"             $K $KT 'resources: ["persistentvolumeclaims", "namespaces"]' 'resources: ["persistentvolumeclaims"]'
+mutate "keep: one name in every namespace"   $K $KT 'printf "%s-keep-store" $fn' 'printf "%s-%s-keep-store" $fn $ns'
 mutate "keep: the policy stays"              $K $KT '    helm.sh/resource-policy: keep
 spec:
   failurePolicy' '    helm.sh/resource-policy: delete

@@ -560,5 +560,5 @@ format accepted by `-pgp-keys` and that the kubectl image has a shell.
 
 Until that gate has run green once, treat the chart as unproven on a cluster. Still outside it: the cloud seals
 (`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, which need real KMS/HSM access and the `openbao-plugins` images) and the KMS plugin.
-The steps `backup`, `stopped` and `retained` of the second script (backup to a test S3 server, a backup that stops, kept volumes) run only on request:
-`STEPS="backup stopped retained" hack/e2e-rollout.sh`. They need docker for the Alert check.
+The steps `backup`, `stopped`, `retained` and `phaseone` of the second script (backup to a test S3 server, a backup that stops, kept volumes, back to the
+first phase of the certificate request) run only on request: `STEPS="selfinit phaseone backup stopped retained" hack/e2e-rollout.sh`. They need docker for the Alert check.

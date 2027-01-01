@@ -103,11 +103,14 @@ or another, are not affected. Whoever installs the chart needs the right to crea
 
 * **It stays on purpose** after `helm uninstall` and after the value is switched off: the claims outlive the release, so the rule does
   too. A new installation with the same name and namespace takes it over.
+* **The same release name in another namespace is refused** while the rule is there (`invalid ownership metadata`, naming the
+  `ValidatingAdmissionPolicy`): such an installation would be a new, empty store with a new key, not the old one moved. Two stores with the option on
+  in one cluster need two release names.
 * **To remove it**, for example to delete the store for good, an administrator deletes both objects, after the release is uninstalled or
   with the value off (otherwise the next upgrade brings them back):
 
   ```sh
-  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy <release>-<ns>-keep-store
+  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy <release>-keep-store
   ```
 * **It covers the claims and the namespace only**, not the volumes themselves. Use a storage class with `reclaimPolicy: Retain`
   (`storage.storageClassName`) as well: then a volume stays also when its claim is gone. Look at what the volumes really have:

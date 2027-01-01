@@ -24,6 +24,8 @@
 #   retained  storage.protectFromDeletion refuses to delete the claims and the namespace, also after helm uninstall and when switched
 #             off. Then, without it, on a storage class that keeps volumes: the namespace is deleted, and a new installation on the
 #             kept volumes is the same store; with the usual class the volumes are gone (not in the default list)
+#   phaseone  a release with the certificate request goes back to its first phase, which has no servers: claims and rule stay, and the
+#             second phase finds the same store (not in the default list, needs "selfinit")
 #   shamir    first installation with --wait, restore of a snapshot and new shares, with sealed servers opened by hand through their
 #             internal names; a rolling restart waits at each server until it is unsealed
 #
@@ -858,6 +860,8 @@ step_stopped() {
 }
 
 volumes_of() { kubectl get pv -o json | jq -r --arg ns "$1" '.items[] | select(.spec.claimRef.namespace == $ns) | .metadata.name + " " + .spec.claimRef.name + " " + .status.phase' | sort -k2; }
+# by_rule WORDS command...: the command is refused, and with the chart's own message
+by_rule() { local o w=$1; shift; o=$("$@" 2>&1) && return 1; case "$o" in *"$w holds the key store openbao"*) return 0;; esac; return 1; }
 step_retained() {
   local ns=$NS_R id before pv claim phase i
   kubectl apply -f - >/dev/null <<EOF
@@ -885,24 +889,29 @@ EOF
 {apiVersion: v1, kind: PersistentVolumeClaim, metadata: {name: ${i% *}}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}
 EOF
   done
-  # refused WORDS command...: the command fails, and with the chart's own message
-  refused() { local o w=$1; shift; o=$("$@" 2>&1) && return 1; case "$o" in *"$w holds the key store openbao"*) return 0;; esac; echo "$o" > "$WORK/refused.other"; return 1; }
   protected() { # WHEN: all three claims one by one and all at once, and the namespace
     local i
-    for i in 0 1 2; do retry 60 refused "this claim" kubectl delete pvc "data-openbao-$i" -n "$ns" --dry-run=server || fail "retained: $1: the claim of openbao-$i can be deleted"; done
-    retry 60 refused "this claim" kubectl delete --raw "/api/v1/namespaces/$ns/persistentvolumeclaims?dryRun=All&labelSelector=app.kubernetes.io/name%3Dopenbao" || fail "retained: $1: the claims can be deleted all at once"
-    retry 60 refused "this namespace" kubectl delete namespace "$ns" --dry-run=server || fail "retained: $1: the namespace can be deleted"
+    for i in 0 1 2; do retry 60 by_rule "this claim" kubectl delete pvc "data-openbao-$i" -n "$ns" --dry-run=server || fail "retained: $1: the claim of openbao-$i can be deleted"; done
+    retry 60 by_rule "this claim" kubectl delete --raw "/api/v1/namespaces/$ns/persistentvolumeclaims?dryRun=All&labelSelector=app.kubernetes.io/name%3Dopenbao" || fail "retained: $1: the claims can be deleted all at once"
+    retry 60 by_rule "this namespace" kubectl delete namespace "$ns" --dry-run=server || fail "retained: $1: the namespace can be deleted"
     for i in "data-openbao-0 $ns-other" "data-openbao-3 $ns" "unrelated $ns"; do kubectl delete pvc "${i% *}" -n "${i#* }" --dry-run=server >/dev/null || fail "retained: $1: the rule also refuses the claim $i"; done
     kubectl delete namespace "$ns-other" --dry-run=server >/dev/null || fail "retained: $1: the rule also refuses another namespace"
     log "retained: $1: the three claims and the namespace are refused, other claims and another namespace are not"
   }
   protected "option on"
   [ "$(kubectl get pvc -n "$ns" -l app.kubernetes.io/name=openbao -o name | wc -l | tr -d ' ')" = 3 ] || fail "retained: control: the label does not name the three claims"
+  log "retained: the same release in another namespace is refused, nothing of it is created"
+  store_namespace "$ns-elsewhere"
+  helm install openbao "$CHART" -n "$ns-elsewhere" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --dry-run=server >/dev/null 2>&1 || fail "retained: control: without the option the other namespace is refused too"
+  if helm install openbao "$CHART" -n "$ns-elsewhere" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --set storage.protectFromDeletion=true > "$WORK/r.out" 2>&1; then fail "retained: the same release was installed in another namespace: a second store"; fi
+  grep -q 'keep-store.*invalid ownership metadata' "$WORK/r.out" || { cat "$WORK/r.out"; fail "retained: control: refused for another reason"; }
+  [ -z "$(kubectl get statefulset,pvc,pod -n "$ns-elsewhere" -o name)" ] || fail "retained: the refused installation left servers or claims"
+  kubectl delete namespace "$ns-elsewhere" --wait=false >/dev/null
   helm uninstall openbao -n "$ns" --wait >/dev/null
   protected "after helm uninstall"
   # once for real, not as a dry run
-  refused "this claim" kubectl delete pvc data-openbao-0 -n "$ns" --wait=false || fail "retained: after helm uninstall the claim was deleted"
-  refused "this namespace" kubectl delete namespace "$ns" --wait=false || fail "retained: after helm uninstall the namespace was deleted"
+  by_rule "this claim" kubectl delete pvc data-openbao-0 -n "$ns" --wait=false || fail "retained: after helm uninstall the claim was deleted"
+  by_rule "this namespace" kubectl delete namespace "$ns" --wait=false || fail "retained: after helm uninstall the namespace was deleted"
   helm install openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --set storage.protectFromDeletion=true --wait --timeout 15m > "$WORK/r.out" 2>&1 || { tail -n 5 "$WORK/r.out"; fail "retained: helm install next to the rule that stayed"; }
   proves_same "retained, installed again" "$ns" "$id" "$WORK/r.pem" "$WORK/r.der"
   helm upgrade openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "retained: helm upgrade without the option"
@@ -910,7 +919,7 @@ EOF
   kubectl delete pvc data-openbao-3 unrelated -n "$ns" --wait=false >/dev/null; kubectl delete namespace "$ns-other" --wait=false >/dev/null
 
   log "retained: an administrator removes the rule, then the whole namespace is deleted"
-  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy "openbao-$ns-keep-store" >/dev/null || fail "retained: the rule cannot be removed as the README says"
+  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy openbao-keep-store >/dev/null || fail "retained: the rule cannot be removed as the README says"
   retry 60 can_delete || fail "retained: the rule was removed but still refuses"
   before=$(volumes_of "$ns"); [ "$(echo "$before" | grep -c Bound)" = 3 ] || fail "retained: control: not three volumes: $before"
   kubectl delete namespace "$ns" --wait=true --timeout=300s >/dev/null || fail "retained: the namespace could not be deleted"
@@ -936,6 +945,37 @@ EOF
     retry 180 gone || fail "retained: control: volumes of the usual class stayed: $(volumes_of "$NS_B")"
     log "retained: with the usual class (reclaim policy $(kubectl get sc standard -o jsonpath='{.reclaimPolicy}')) the volumes went with the namespace"
   fi
+}
+
+# An interrupted second phase can end like this: back to the first one, which has the request only. The servers go, the claims must not.
+step_phaseone() {
+  local ns=$NS_I id before key rule i
+  settled phaseone "$ns"
+  id=$(cluster_ids "$ns"); cp "$WORK/sig.der" "$WORK/p.der"
+  phase_two() { helm upgrade openbao "$CHART" -n "$ns" -f "$WORK/values-i1.yaml" -f "$WORK/values-i2.yaml" -f "$EXAMPLE" --set-file unseal.kmip.csr.certificate="$WORK/i-cert.pem" --set storage.protectFromDeletion=true --wait --timeout 15m > "$WORK/p.out" 2>&1; }
+  claims() { kubectl get pvc -n "$ns" -o json | jq -r '.items[] | select(.metadata.name | startswith("data-openbao-")) | [.metadata.name, .metadata.uid, .spec.volumeName, (.metadata.deletionTimestamp // "stays")] | join(" ")' | sort; }
+  trap 'kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy openbao-keep-store --ignore-not-found >/dev/null 2>&1 || true' EXIT
+  phase_two || { tail -n 5 "$WORK/p.out"; fail "phaseone: helm upgrade with the rule"; }
+  before=$(claims); [ "$(echo "$before" | grep -c ' stays$')" = 3 ] || fail "phaseone: control: not three claims: $before"
+  key=$(kubectl get secret kmip-client -n "$ns" -o jsonpath='{.metadata.uid} {.metadata.resourceVersion}'); rule=$(kubectl get validatingadmissionpolicy openbao-keep-store -o jsonpath='{.metadata.uid}')
+  for i in 0 1 2; do retry 60 by_rule "this claim" kubectl delete pvc "data-openbao-$i" -n "$ns" --dry-run=server || fail "phaseone: control: the rule does not refuse the claim of openbao-$i"; done
+
+  log "phaseone: back to revision 1, the request only"
+  helm rollback openbao 1 -n "$ns" > "$WORK/p.out" 2>&1 || { tail -n 5 "$WORK/p.out"; fail "phaseone: helm rollback to the first phase"; }
+  no_servers() { [ -z "$(kubectl get statefulset,pod -n "$ns" -l app.kubernetes.io/component=server -o name)" ] && ! kubectl get statefulset openbao -n "$ns"; }
+  retry 300 no_servers || { kubectl get statefulset,pod -n "$ns"; fail "phaseone: control: the servers are still there"; }
+  sleep 30
+  [ "$(claims)" = "$before" ] || fail "phaseone: the claims are not the ones from before: $(claims)"
+  for i in 0 1 2; do by_rule "this claim" kubectl delete pvc "data-openbao-$i" -n "$ns" --dry-run=server || fail "phaseone: without servers the rule does not refuse the claim of openbao-$i"; done
+  kubectl get cm openbao-initialised -n "$ns" >/dev/null || fail "phaseone: the mark is gone"
+  [ "$(kubectl get secret kmip-client -n "$ns" -o jsonpath='{.metadata.uid} {.metadata.resourceVersion}')" = "$key" ] || fail "phaseone: the first phase changed the Secret with the private key"
+  log "phaseone: no server, the three claims, the rule, the mark and the private key are untouched"
+
+  phase_two || { tail -n 5 "$WORK/p.out"; fail "phaseone: the second phase over claims and rule that stayed"; }
+  [ "$(claims)" = "$before" ] || fail "phaseone: the second phase made new claims: $(claims)"
+  [ "$(kubectl get validatingadmissionpolicy openbao-keep-store -o jsonpath='{.metadata.uid}')" = "$rule" ] || fail "phaseone: the rule is not the one that stayed"
+  proves_same phaseone "$ns" "$id" "$WORK/i.pem" "$WORK/p.der"
+  log "phaseone: same claims, same cluster id, same key, the old signature verifies, a new one works"
 }
 
 step_shamir() {
