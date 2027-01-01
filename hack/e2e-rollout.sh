@@ -1287,19 +1287,25 @@ spec:
           command:
             - sh
             - -c
-            # by size, not by time: a file that grows within the second in which it was copied has the same time
+            # a hard link, no copy: it is the very file the container writes to, so nothing is missing, also when the Pod is gone. Its name ends
+            # with the file's number, so that a log that was rotated is not taken twice
             - |
-              copy() { find /var/log/pods/bao-* -type f 2>/dev/null | while read -r f; do t=/keep/${f#/var/log/pods/}
-                [ "$(stat -c %s "$f" 2>/dev/null)" = "$(stat -c %s "$t" 2>/dev/null)" ] || { mkdir -p "${t%/*}"; cp "$f" "$t" 2>/dev/null; }; done; }
-              while [ ! -e /tmp/stop ]; do copy; usleep 300000; done
-              copy; touch /tmp/stopped; sleep 86400
-          volumeMounts: [{name: pods, mountPath: /var/log/pods, readOnly: true}, {name: keep, mountPath: /keep}]
-      volumes: [{name: pods, hostPath: {path: /var/log/pods}}, {name: keep, emptyDir: {}}]
+              cd /var/log/pods
+              look() { find bao-* -type f 2>/dev/null | while read -r f; do n=$(stat -c %i "$f" 2>/dev/null) || continue; t=/var/log/e2e-keep/${f%/*}
+                ls "$t"/*."$n" >/dev/null 2>&1 || { mkdir -p "$t"; ln "$f" "$t/${f##*/}.$n" 2>/dev/null; }; done; }
+              mkdir -p /var/log/e2e-keep; while [ ! -e /tmp/stop ]; do look; usleep 200000; done; look; touch /tmp/stopped; sleep 86400
+          volumeMounts: [{name: log, mountPath: /var/log}]
+      volumes: [{name: log, hostPath: {path: /var/log}}]
 EOF
   kubectl rollout status daemonset/keeper -n e2e-logs --timeout=180s >/dev/null || fail "logs: control: nobody keeps the logs"
   python3 "$here/hack/log-secrets.py" watch "$WORK/known" 2> "$WORK/watch.err" & LOG_WATCH=$!
 }
 know() { [ "$LOG_SEARCH" != true ] || printf '%s' "$2" | python3 "$here/hack/log-secrets.py" add "$WORK/known" "$1"; }
+# own_counts: how many lines Kubernetes itself says each container of a bao- namespace has written, for every one that is still there
+own_counts() {
+  kubectl get pod -A -o json | jq -r '.items[] | select(.metadata.namespace | startswith("bao-")) | .metadata as $m | ((.status.initContainerStatuses // []) + (.status.containerStatuses // []))[] | select(.state.waiting | not) | [$m.namespace, $m.name, $m.uid, .name, .restartCount] | @tsv' > "$WORK/there"
+  local ns p u c r; while IFS=$'\t' read -r ns p u c r; do kubectl logs -n "$ns" "$p" -c "$c" --tail=-1 </dev/null > "$WORK/one" 2>/dev/null || continue; echo "${ns}_${p}_$u/$c $r $(wc -l < "$WORK/one")"; done < "$WORK/there"
+}
 # planted NAME VALUE: a container that writes the value into its log; the search has to find each of them
 planted() {
   kubectl create secret generic "$1" -n bao-planted --from-literal=v="$2" >/dev/null
@@ -1323,12 +1329,13 @@ step_logs() {
   key=$(openssl ecparam -name prime256v1 -genkey -noout); x=$(openssl rand -hex 16); know "a value only the test knows" "$x"
   planted planted-store-token "$t"; planted planted-serviceaccount-token "$(kubectl create token default -n bao-planted)"
   planted planted-private-key "$key"; planted planted-known-value "$x"; planted planted-known-value-base64 "$(printf '%s' "$x" | base64)"
-  sleep 5; rm -rf "$WORK/logs"; mkdir "$WORK/logs"
+  sleep 5; rm -rf "$WORK/logs"; mkdir "$WORK/logs"; own_counts > "$WORK/own.before"
   for p in $(kubectl get pod -n e2e-logs -l app=keeper -o name); do
     kubectl exec -n e2e-logs "$p" -- sh -c 'touch /tmp/stop; while [ ! -e /tmp/stopped ]; do sleep 1; done' </dev/null
-    kubectl exec -n e2e-logs "$p" -- tar -cf - -C /keep . </dev/null > "$WORK/l.tar" && tar -xf "$WORK/l.tar" -C "$WORK/logs" || fail "logs: control: the logs kept by $p cannot be read"
-    [ "$(tar -tf "$WORK/l.tar" | grep -vc '/$')" = "$(kubectl exec -n e2e-logs "$p" -- find /keep -type f </dev/null | wc -l | tr -d ' ')" ] || fail "logs: control: not all logs kept by $p arrived"
+    kubectl exec -n e2e-logs "$p" -- tar -cf - -C /var/log/e2e-keep . </dev/null > "$WORK/l.tar" && tar -xf "$WORK/l.tar" -C "$WORK/logs" || fail "logs: control: the logs kept by $p cannot be read"
+    [ "$(tar -tf "$WORK/l.tar" | grep -vc '/$')" = "$(kubectl exec -n e2e-logs "$p" -- find /var/log/e2e-keep -type f </dev/null | wc -l | tr -d ' ')" ] || fail "logs: control: not all logs kept by $p arrived"
   done
+  own_counts > "$WORK/own.after"
   # the README on the audit log: the path in plain text, the token that came with it as a hash
   case " $STEPS " in *" selfinit "*|*" login "*|*" backup "*)
     grep -rhF '"path":"auth/kubernetes/login"' "$WORK/logs" > "$WORK/audit" || fail "logs: control: no sign-in in the audit log"
@@ -1343,8 +1350,13 @@ step_logs() {
     case " $STEPS " in *" shamir "*) printf '%s\n' '-init/init$' '-init/publisher$';; esac
     case " $STEPS " in *" backup "*|*" login "*) printf '%s\n' '/snapshot$' '/last-backup$';; esac
     case " $STEPS " in *" login "*) echo '-needs-backup-login/check$';; esac; } > "$WORK/expected"
-  python3 "$here/hack/log-secrets.py" search "$WORK/known" "$WORK/logs" "$WORK/expected" || fail "logs: a container wrote a secret into its log, or a log is missing: see the rows above"
-  log "logs: no container of the chart wrote a secret; each of the five planted ones was found"
+  python3 "$here/hack/log-secrets.py" search "$WORK/known" "$WORK/logs" "$WORK/expected" "$WORK/own.before" "$WORK/own.after" || fail "logs: a container wrote a secret into its log, or a log is missing: see the rows above"
+  # control: with one line less in one kept file the count has to notice
+  p=$(find "$WORK/logs" -path '*planted-known-value/*' -type f | head -n 1); [ -n "$p" ] && sed -i '$d' "$p" || fail "logs: control: no kept file to shorten"
+  ! python3 "$here/hack/log-secrets.py" search "$WORK/known" "$WORK/logs" "$WORK/expected" "$WORK/own.before" "$WORK/own.after" > "$WORK/short" || fail "logs: control: a missing line was not noticed"
+  grep -F 'line count: bao-planted_planted-known-value_' "$WORK/short" > "$WORK/one" || fail "logs: control: the missing line was not counted"
+  log "logs: control: a kept file with one line less is noticed"
+  log "logs: no container of the chart wrote a secret; each of the five planted ones was found, and no line is missing"
 }
 
 # ---------------------------------------------------------------- run
