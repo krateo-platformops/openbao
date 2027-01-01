@@ -713,7 +713,10 @@ spec:
 EOF
   kubectl rollout status deploy/s3 -n "$NS_3" --timeout=300s >/dev/null || { kubectl logs -n "$NS_3" deploy/s3 --all-containers --tail=20; return 1; }
   kubectl wait --for=condition=Ready pod/s3-tools -n "$NS_3" --timeout=180s >/dev/null || return 1
-  retry 60 s3 mb s3://backups
+  retry 90 s3 mb s3://backups && return 0
+  echo "[s3] what the client says:"; s3 --debug mb s3://backups 2>&1 | grep -viE 'signature|authorization|access_key|secret' | tail -n 25 | cut -c1-240 | sed 's/^/[s3] /'
+  echo "[s3] what the server says:"; kubectl logs -n "$NS_3" deploy/s3 --tail=25 2>&1 | cut -c1-240 | sed 's/^/[s3] /'
+  return 1
 }
 # backup_since NS EPOCH: a scheduled snapshot Job that STARTED after that moment has succeeded
 backup_since() {
