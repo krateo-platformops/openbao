@@ -17,6 +17,11 @@
 #   emptied   openbao-2 is gone and openbao-0 comes back with an empty volume: it joins and never initialises; with openbao-2 back
 #             it is one store again, with the same key
 #   first     first installation while openbao-2 is kept away: nothing is initialised until openbao-2 answers, then exactly one store
+#   backup    the chart's own snapshots in a test S3 server; all three volumes are deleted; the README's way back: a new store, the
+#             restore, then the same cluster id and key. A damaged file is refused before that (not in the default list)
+#   stopped   the S3 server goes away: something must say that there are no backups any more (not in the default list, needs "backup")
+#   retained  a storage class that keeps volumes: the namespace is deleted, and a new installation on the kept volumes is the same
+#             store; also, with the usual class the volumes are gone (not in the default list)
 #   shamir    first installation with --wait, restore of a snapshot and new shares, with sealed servers opened by hand through their
 #             internal names; a rolling restart waits at each server until it is unsealed
 #
@@ -36,7 +41,7 @@ STEPS=${STEPS:-upgrade selfinit refused away takeover drain closed restart empti
 HOLD=${HOLD:-150}   # seconds a stopped rollout is watched
 TAKEOVER_LIMIT=${TAKEOVER_LIMIT:-180}   # seconds; the documented pause is about two minutes
 SETTLE=${SETTLE:-600}   # seconds a step waits for the rollout of the step before (the kubelet's longest restart pause is 5 minutes)
-NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_F=bao-first; NS_C=krateo-system   # NS_C: where the example's consumers live
+NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_F=bao-first; NS_B=bao-backup; NS_R=bao-retained; NS_3=e2e-s3; NS_C=krateo-system   # NS_C: where the example's consumers live
 EXAMPLE="$here/examples/audit-checkpoint-signer.yaml"
 KEY=audit-checkpoint; HEAD=secret/data/audit-worm/head
 
@@ -624,6 +629,265 @@ EOF
   helm uninstall openbao -n "$ns" --wait >/dev/null
 }
 
+# ---- backup, restore, kept volumes
+S3_IMAGE=${S3_IMAGE:-docker.io/rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620}   # test only
+S3_HOST=s3.$NS_3.svc:9000
+store_namespace() { # NS: what an installation with the KMIP seal needs there
+  kubectl create namespace "$1" >/dev/null
+  kubectl create configmap kmip-ca -n "$1" --from-file=ca.crt="$WORK/kmip-ca.crt" >/dev/null
+  kubectl get secret kmip-client-tls -n "$NS_K" -o json | jq '{apiVersion,kind,type,metadata:{name:"kmip-client"},data}' | kubectl apply -n "$1" -f - >/dev/null
+}
+selfinit_values() { common_values; kmip_values; printf 'init: {enabled: false}\nselfInit: {enabled: true}\n'; }
+same_store() { [ "$(cluster_ids "$1")" = "$2" ]; }
+# proves_same STEP NS ID PEM SIG: cluster id, public key, the signature from before, and a new one
+proves_same() {
+  retry 300 all_unsealed "$2" || { server_state "$2"; fail "$1: not all servers are open"; }
+  retry 120 has_active "$2" || fail "$1: no active server"
+  retry 120 same_store "$2" "$3" || fail "$1: the servers say cluster id $(cluster_ids "$2"), it was $3"
+  public_key "$2" > "$WORK/now.pem" || fail "$1: the public key cannot be read"
+  cmp -s "$4" "$WORK/now.pem" || fail "$1: the public key is not the one from before"
+  printf 'e2e head' | openssl dgst -sha256 -verify "$WORK/now.pem" -signature "$5" >/dev/null || fail "$1: the signature from before does not verify"
+  signs "$2" "$4" || fail "$1: no valid new signature"
+}
+s3() { kubectl exec -n "$NS_3" s3-tools -- s3cmd --host="$S3_HOST" --host-bucket=backups --ca-certs=/ca/ca.crt "$@" </dev/null; }
+s3_server() {
+  kubectl create namespace "$NS_3" >/dev/null
+  kubectl create secret generic s3-login -n "$NS_3" --from-literal=AWS_ACCESS_KEY_ID=e2eaccess --from-literal=AWS_SECRET_ACCESS_KEY="$(openssl rand -hex 16)" >/dev/null
+  kubectl apply -n "$NS_3" -f - >/dev/null <<EOF
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: s3}
+spec: {secretName: s3-tls, dnsNames: [s3.$NS_3.svc], privateKey: {algorithm: ECDSA, size: 256}, issuerRef: {name: e2e-ca, kind: ClusterIssuer}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: s3}
+spec: {selector: {app: s3}, ports: [{port: 9000}]}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: s3}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: s3}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: s3}}
+  template:
+    metadata: {labels: {app: s3}}
+    spec:
+      securityContext: {fsGroup: 10001}
+      initContainers:
+        # local volumes ignore fsGroup
+        - {name: own, image: "$S3_IMAGE", command: [chown, "-R", "10001:10001", /data], securityContext: {runAsUser: 0}, volumeMounts: [{name: data, mountPath: /data}]}
+      containers:
+        - name: s3
+          image: $S3_IMAGE
+          env:
+            - {name: RUSTFS_ACCESS_KEY, valueFrom: {secretKeyRef: {name: s3-login, key: AWS_ACCESS_KEY_ID}}}
+            - {name: RUSTFS_SECRET_KEY, valueFrom: {secretKeyRef: {name: s3-login, key: AWS_SECRET_ACCESS_KEY}}}
+            - {name: RUSTFS_TLS_PATH, value: /tls}
+          readinessProbe: {tcpSocket: {port: 9000}}
+          volumeMounts: [{name: data, mountPath: /data}, {name: tls, mountPath: /tls, readOnly: true}]
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: s3}}
+        - {name: tls, secret: {secretName: s3-tls, defaultMode: 0444, items: [{key: tls.crt, path: rustfs_cert.pem}, {key: tls.key, path: rustfs_key.pem}]}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: s3-tools}
+spec:
+  containers:
+    - name: tools
+      image: $(sed -n 's/^  image: {repository: \(ghcr[^,]*\), tag: \([^,]*\), digest: "\([^"]*\)".*/\1:\2@\3/p' "$CHART/values.yaml")
+      command: [sleep, "86400"]
+      envFrom: [{secretRef: {name: s3-login}}]
+      volumeMounts: [{name: ca, mountPath: /ca, readOnly: true}]
+  volumes: [{name: ca, secret: {secretName: s3-tls, items: [{key: ca.crt, path: ca.crt}]}}]
+EOF
+  kubectl rollout status deploy/s3 -n "$NS_3" --timeout=300s >/dev/null || { kubectl logs -n "$NS_3" deploy/s3 --all-containers --tail=20; return 1; }
+  kubectl wait --for=condition=Ready pod/s3-tools -n "$NS_3" --timeout=180s >/dev/null || return 1
+  retry 60 s3 mb s3://backups
+}
+# backup_since NS EPOCH: a scheduled snapshot Job that STARTED after that moment has succeeded
+backup_since() {
+  kubectl get job -n "$1" -o json | jq -e --argjson t "$2" '[.items[] | select((.metadata.ownerReferences // [])[0].name == "openbao-snapshot" and .status.succeeded == 1 and (.status.startTime | fromdate) > $t)] | length > 0' >/dev/null
+}
+newest_backup() { s3 ls s3://backups/store/ | awk '{print $4}' | sort | tail -n 1; }
+active_pod() { active_server "$1" | cut -d' ' -f1; }
+# restore NS FILE: the README's way, with the administration role; the answer is in restore.out
+restore() {
+  local pod jwt t; echo "the store was not asked" > "$WORK/restore.out"; pod=$(active_pod "$1"); [ -n "$pod" ] || return 1
+  kubectl cp -n "$1" -c openbao "$2" "$pod:/tmp/s.snap" >/dev/null || return 1
+  [ "$(sha256sum < "$2" | cut -d' ' -f1)" = "$(bao0 "$1" "$pod" sha256sum /tmp/s.snap | cut -d' ' -f1)" ] || { echo "the copy in the pod differs" > "$WORK/restore.out"; return 1; }
+  jwt=$(kubectl create token openbao-admin -n "$1" --duration=10m) || return 1
+  t=$(bao0 "$1" "$pod" bao write -field=token auth/kubernetes/login role=admin jwt="$jwt") || return 1
+  local rc=0; bao0 "$1" "$pod" env "BAO_TOKEN=$t" bao operator raft snapshot restore -force /tmp/s.snap > "$WORK/restore.out" 2>&1 || rc=$?
+  bao0 "$1" "$pod" rm -f /tmp/s.snap || true
+  return $rc
+}
+
+step_backup() {
+  local ns=$NS_B i id new t0 obj v size t
+  s3_server || fail "backup: control: the test S3 server does not work"
+  store_namespace "$ns"
+  kubectl get secret s3-login -n "$NS_3" -o json | jq '{apiVersion,kind,type,metadata:{name:"backup-login"},data}' | kubectl apply -n "$ns" -f - >/dev/null
+  { selfinit_values; printf 'backup: {enabled: true, schedule: "* * * * *", s3: {host: "%s", bucket: backups, uri: "s3://backups/store/", credentialsSecretName: backup-login}}\n' "$S3_HOST"; } > "$WORK/values-b.yaml"
+  helm install openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "backup: helm install"
+  # the only thing changed: the test server's certificate comes from the test CA, which the image does not know
+  kubectl set env cronjob/openbao-snapshot -n "$ns" S3CMD_EXTRA_FLAG=--ca-certs=/openbao/tls/ca.crt >/dev/null
+  retry 300 all_unsealed "$ns" || fail "backup: the store did not open"
+  id=$(cluster_ids "$ns"); case "$id" in *none*|*" "?*) fail "backup: control: no single store: $id";; esac
+  public_key "$ns" > "$WORK/b.pem"; signs "$ns" "$WORK/b.pem" || fail "backup: control: no signature"
+  cp "$WORK/sig.der" "$WORK/b.der"
+  t=$(consumer_token "$ns" krateo-audit-worm-seal consumer-audit-seal audit-worm-sign) && bao_as "$ns" "$t" kv put -mount=secret -cas=0 audit-worm/head seq=7 >/dev/null || fail "backup: control: the head record cannot be written"
+  t0=$(date +%s)
+  retry 300 backup_since "$ns" "$t0" || { kubectl get job -n "$ns"; kubectl logs -n "$ns" -l app.kubernetes.io/component=snapshot --tail=8 2>&1 | cut -c1-240; fail "backup: no scheduled backup succeeded"; }
+  kubectl patch cronjob openbao-snapshot -n "$ns" -p '{"spec":{"suspend":true}}' >/dev/null
+  obj=$(newest_backup); [ -n "$obj" ] || fail "backup: the Job succeeded, but nothing is in the bucket"
+  s3 get --force "$obj" /tmp/newest >/dev/null && kubectl exec -n "$NS_3" s3-tools -- cat /tmp/newest > "$WORK/good.snap" </dev/null || fail "backup: the backup cannot be read back"
+  size=$(wc -c < "$WORK/good.snap" | tr -d ' ')
+  [ "$(sha256sum < "$WORK/good.snap" | cut -d' ' -f1)" = "$(kubectl exec -n "$NS_3" s3-tools -- sha256sum /tmp/newest </dev/null | cut -d' ' -f1)" ] || fail "backup: control: the copy of the backup was cut short"
+  log "backup: $obj, $size bytes"
+
+  log "backup: all three volumes are deleted"
+  for i in 0 1 2; do kubectl delete pvc "data-openbao-$i" -n "$ns" --wait=false >/dev/null; done
+  kubectl delete pod -n "$ns" -l app.kubernetes.io/component=server --wait=true >/dev/null
+  says_empty() { { kubectl logs -n "$ns" openbao-0 -c openbao --previous 2>/dev/null; kubectl logs -n "$ns" openbao-0 -c openbao 2>/dev/null; } > "$WORK/empty.log"; grep -q 'initialised before, but its storage is empty' "$WORK/empty.log"; }
+  retry 300 says_empty || { tail -n 5 "$WORK/empty.log" | cut -c1-260; kubectl get pod,pvc -n "$ns"; fail "backup: openbao-0 does not say that the storage is empty"; }
+  for i in 0 1 2; do says_initialised "$ns" "$i" && fail "backup: openbao-$i has a store although all volumes were deleted"; done
+  # no backups while the store is new: the newest file in the bucket would be one of an empty store
+  helm uninstall openbao -n "$ns" --wait >/dev/null
+  for i in 0 1 2; do kubectl delete pvc "data-openbao-$i" -n "$ns" --ignore-not-found --wait=true >/dev/null; done
+  kubectl delete cm openbao-initialised -n "$ns" >/dev/null
+  helm install openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --set backup.enabled=false --wait --timeout 15m >/dev/null || fail "backup: helm install of the new store"
+  retry 300 all_unsealed "$ns" || fail "backup: the new store did not open"
+  new=$(cluster_ids "$ns"); [ "$new" != "$id" ] || fail "backup: control: the new store already has the old cluster id"
+  public_key "$ns" > "$WORK/new.pem"; ! cmp -s "$WORK/b.pem" "$WORK/new.pem" || fail "backup: control: the new store already has the old key"
+
+  head -c $((size / 2)) "$WORK/good.snap" > "$WORK/short.snap"
+  cp "$WORK/good.snap" "$WORK/flipped.snap"; printf 'DAMAGED-DAMAGED!' | dd of="$WORK/flipped.snap" bs=1 seek=$((size / 2)) conv=notrunc 2>/dev/null
+  for v in short flipped; do
+    ! cmp -s "$WORK/good.snap" "$WORK/$v.snap" || fail "backup: control: the $v file is not damaged"
+    if restore "$ns" "$WORK/$v.snap"; then fail "backup: a damaged backup ($v) was accepted"; fi
+    ! grep -Eq 'was not asked|copy in the pod differs|permission denied' "$WORK/restore.out" || fail "backup: control: the damaged file ($v) never got to the restore: $(cat "$WORK/restore.out")"
+    log "backup: damaged ($v): $(tr '\n' ' ' < "$WORK/restore.out" | cut -c1-260)"
+    sleep 15
+    retry 120 all_unsealed "$ns" && [ "$(cluster_ids "$ns")" = "$new" ] && signs "$ns" "$WORK/new.pem" || fail "backup: the damaged backup ($v) was refused, but the store is not as it was"
+  done
+
+  restore "$ns" "$WORK/good.snap" || { cat "$WORK/restore.out"; fail "backup: the good backup was refused"; }
+  sleep 30
+  server_state "$ns" | sed 's/^/[backup, restored] /'
+  if retry 120 same_store "$ns" "$id"; then log "backup: the old cluster id on all three without a restart"
+  else log "backup: after the restore the servers say: $(cluster_ids "$ns"); restarting all three"; kubectl delete pod -n "$ns" -l app.kubernetes.io/component=server --wait=true >/dev/null; fi
+  proves_same backup "$ns" "$id" "$WORK/b.pem" "$WORK/b.der"
+  head_is() { local t; t=$(consumer_token "$ns" krateo-audit-worm-verify consumer-audit-verify audit-worm-sign) && [ "$(bao_as "$ns" "$t" read -format=json "$HEAD" | jq -r .data.data.seq)" = 7 ]; }
+  retry 60 head_is || fail "backup: the head record is not the one from before"
+  kubectl delete pod -n "$ns" -l app.kubernetes.io/component=server --wait=true >/dev/null
+  proves_same "backup, all restarted" "$ns" "$id" "$WORK/b.pem" "$WORK/b.der"
+  helm upgrade openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "backup: helm upgrade with the backup on again"
+  kubectl set env cronjob/openbao-snapshot -n "$ns" S3CMD_EXTRA_FLAG=--ca-certs=/openbao/tls/ca.crt >/dev/null
+  t0=$(date +%s); retry 300 backup_since "$ns" "$t0" || fail "backup: no backup of the restored store"
+  log "backup: same cluster id, same key, the old signature verifies, a new one works, backups go on"
+}
+
+step_stopped() {
+  local ns=$NS_B t0 line n
+  all_unsealed "$ns" && backup_since "$ns" 0 || fail "stopped: control: no store with a working backup"
+  trap 'kubectl scale deploy/s3 -n "$NS_3" --replicas=1 >/dev/null 2>&1 || true' EXIT
+  kubectl scale deploy/s3 -n "$NS_3" --replicas=0 >/dev/null; kubectl wait --for=delete pod -l app=s3 -n "$NS_3" --timeout=120s >/dev/null
+  t0=$(date +%s)
+  failed_job() { kubectl get job -n "$ns" -o json | jq -e --argjson t "$t0" '[.items[] | select((.metadata.ownerReferences // [])[0].name == "openbao-snapshot" and (.status.startTime | fromdate) > $t and ([.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length > 0))] | length > 0' >/dev/null; }
+  retry 900 failed_job || { kubectl get job -n "$ns"; fail "stopped: control: the snapshot Job does not fail without its S3 server"; }
+  ! backup_since "$ns" "$t0" || fail "stopped: control: a backup succeeded without an S3 server"
+  log "stopped: the Job fails; last success: $(kubectl get cronjob openbao-snapshot -n "$ns" -o jsonpath='{.status.lastSuccessfulTime}')"
+  line=$(status_line "$ns") || fail "stopped: the status Job wrote no line"
+  log "stopped: $line"
+  n=$(helm template openbao "$CHART" -n "$ns" -f "$WORK/values-b.yaml" -f "$EXAMPLE" --set alerts.enabled=true -s templates/alerts.yaml | tee "$WORK/alerts.yaml" | grep -ciE 'backup|snapshot' || true)
+  [ "$(grep -c '^kind: Alert' "$WORK/alerts.yaml")" -ge 2 ] || fail "stopped: control: no Alerts were rendered"
+  case "$line" in *backup*|*snapshot*) n=$((n + 1));; esac
+  [ "$n" -ge 1 ] || fail "stopped: the backup has stopped and nothing reports it: no Alert and no status line names the backup"
+  kubectl scale deploy/s3 -n "$NS_3" --replicas=1 >/dev/null; kubectl rollout status deploy/s3 -n "$NS_3" --timeout=180s >/dev/null
+  t0=$(date +%s); retry 600 backup_since "$ns" "$t0" || fail "stopped: no backup after the S3 server came back"
+}
+
+volumes_of() { kubectl get pv -o json | jq -r --arg ns "$1" '.items[] | select(.spec.claimRef.namespace == $ns) | .metadata.name + " " + .spec.claimRef.name + " " + .status.phase' | sort -k2; }
+step_retained() {
+  local ns=$NS_R id before pv claim phase i
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: e2e-keep}
+provisioner: $(kubectl get sc standard -o jsonpath='{.provisioner}')
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+EOF
+  store_namespace "$ns"; selfinit_values | sed 's/^storage: {size: 1Gi}/storage: {size: 1Gi, storageClassName: e2e-keep}/' > "$WORK/values-r.yaml"
+  grep -q e2e-keep "$WORK/values-r.yaml" || fail "retained: control: the class is not in the values"
+  helm install openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "retained: helm install"
+  retry 300 all_unsealed "$ns" || fail "retained: the store did not open"
+  id=$(cluster_ids "$ns"); public_key "$ns" > "$WORK/r.pem"; signs "$ns" "$WORK/r.pem" || fail "retained: control: no signature"
+  cp "$WORK/sig.der" "$WORK/r.der"
+
+  log "retained: an admission policy refuses to delete the claims and the namespace"
+  can_delete() { kubectl delete pvc data-openbao-0 -n "$ns" --dry-run=server >/dev/null 2>&1 && kubectl delete namespace "$ns" --dry-run=server >/dev/null 2>&1; }
+  can_delete || fail "retained: control: without the policy the deletion is refused already"
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: e2e-keep-store}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [DELETE], resources: [persistentvolumeclaims, namespaces]}
+  matchConditions:
+    - name: the-store
+      expression: "request.resource.resource == 'namespaces' ? oldObject.metadata.name == '$ns' : (oldObject.metadata.namespace == '$ns' && oldObject.metadata.name.startsWith('data-openbao-'))"
+  validations:
+    - {expression: "false", message: "This holds the signing key of the key store."}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: e2e-keep-store}
+spec: {policyName: e2e-keep-store, validationActions: [Deny]}
+EOF
+  kept() { local o; o=$(kubectl delete "$@" --dry-run=server 2>&1) && return 1; case "$o" in *"holds the signing key"*) return 0;; esac; return 1; }
+  for i in 0 1 2; do retry 60 kept pvc "data-openbao-$i" -n "$ns" || fail "retained: the policy does not protect the claim of openbao-$i"; done
+  retry 30 kept namespace "$ns" || fail "retained: the policy does not protect the namespace"
+  kubectl delete pvc s3 -n "$NS_3" --dry-run=server >/dev/null || fail "retained: control: the policy also refuses a claim that is not the store's"
+
+  log "retained: without the policy the whole namespace is deleted"
+  kubectl delete validatingadmissionpolicybinding e2e-keep-store >/dev/null; retry 60 can_delete || fail "retained: control: the policy is still active"
+  before=$(volumes_of "$ns"); [ "$(echo "$before" | grep -c Bound)" = 3 ] || fail "retained: control: not three volumes: $before"
+  kubectl delete namespace "$ns" --wait=true --timeout=300s >/dev/null || fail "retained: the namespace could not be deleted"
+  sleep 30
+  volumes_of "$ns" | sed 's/^/[retained] /'
+  [ "$(volumes_of "$ns" | grep -c Released)" = 3 ] || fail "retained: the volumes did not stay"
+  # each volume goes back to the claim it had: only the identity of the old claim is removed, its name stays
+  volumes_of "$ns" > "$WORK/volumes"
+  while read -r pv claim phase; do
+    kubectl patch pv "$pv" --type=json -p '[{"op":"remove","path":"/spec/claimRef/uid"},{"op":"remove","path":"/spec/claimRef/resourceVersion"}]' >/dev/null </dev/null || fail "retained: $pv ($claim, $phase) cannot be released"
+  done < "$WORK/volumes"
+  store_namespace "$ns"
+  kubectl create configmap openbao-initialised -n "$ns" --from-literal=initialised-by=kept-volumes >/dev/null   # an empty volume must never become a new store
+  helm install openbao "$CHART" -n "$ns" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --wait --timeout 15m > "$WORK/r.out" 2>&1 || { tail -n 5 "$WORK/r.out"; kubectl logs -n "$ns" job/openbao-mark --tail=5 2>&1 || true; fail "retained: helm install on the kept volumes"; }
+  [ "$(volumes_of "$ns" | cut -d' ' -f1,2)" = "$(echo "$before" | cut -d' ' -f1,2)" ] || fail "retained: a server did not get its own volume back: $(volumes_of "$ns")"
+  proves_same retained "$ns" "$id" "$WORK/r.pem" "$WORK/r.der"
+  log "retained: same volumes, same cluster id, same key, the old signature verifies, a new one works"
+
+  if kubectl get namespace "$NS_B" >/dev/null 2>&1; then
+    [ "$(volumes_of "$NS_B" | grep -c 'data-openbao-.*Bound')" = 3 ] || fail "retained: control: the store on the usual class has no three volumes"
+    kubectl delete namespace "$NS_B" --wait=true --timeout=300s >/dev/null
+    gone() { [ -z "$(volumes_of "$NS_B")" ]; }
+    retry 180 gone || fail "retained: control: volumes of the usual class stayed: $(volumes_of "$NS_B")"
+    log "retained: with the usual class (reclaim policy $(kubectl get sc standard -o jsonpath='{.reclaimPolicy}')) the volumes went with the namespace"
+  fi
+}
+
 step_shamir() {
   local i j n ns=$NS_S u0 u1 u2 shares=() root active nonce out new
   { common_values; printf 'unseal: {mode: shamir}\ninit:\n  pgpPublicKeys:\n%s' "$PGP_YAML"; } > "$WORK/values-s.yaml"
@@ -690,7 +954,7 @@ step_shamir() {
 diag() {
   set +e
   kubectl get pods -A -o wide 2>&1 | grep -E 'bao-|e2e-' | head -40
-  for ns in $NS_U $NS_I $NS_F $NS_S; do
+  for ns in $NS_U $NS_I $NS_F $NS_B $NS_R $NS_S; do
     for i in 0 1 2; do kubectl get pod "openbao-$i" -n "$ns" >/dev/null 2>&1 || continue; echo "-- $ns openbao-$i"; kubectl logs -n "$ns" "openbao-$i" -c openbao --tail=15 2>&1 | grep -v '"auth":' | cut -c1-300; done
   done
 }
