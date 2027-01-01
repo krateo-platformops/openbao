@@ -473,6 +473,10 @@ with a bad line, and "no line" is one empty window. This holds only while the jo
 the one who may do everything in the namespace, and it does not leave objects that hang in deletion. Names are
 compared exactly and the policy matches the release namespace by the label Kubernetes sets itself.
 
+**An older version of a backup.** In a bucket that keeps versions, a backup that was overwritten can be fetched by whoever may read versions (often
+only the bucket's owner): find it with `aws s3api list-object-versions --bucket <bucket> --prefix <path>`, then
+`aws s3api get-object --bucket <bucket> --key <key> --version-id <id> s.snap`, and restore that file as below.
+
 **Putting a snapshot file into a pod.** Copy it with `kubectl cp`, compare it on both sides, and only then restore, on the
 **active** pod (a standby answers `307 Temporary Redirect` and nothing is restored):
 
