@@ -27,6 +27,7 @@ tests:
       - contains: {path: spec.template.spec.volumes, content: {name: init-mark, configMap: {name: openbao-initialised, optional: true}}}
       - contains: {path: 'spec.template.spec.containers[0].volumeMounts', content: {name: init-mark, mountPath: /openbao/mark, readOnly: true}}
       - equal: {path: 'spec.template.spec.containers[0].startupProbe.failureThreshold', value: 360}
+      - equal: {path: 'spec.template.spec.containers[0].startupProbe.httpGet.path', value: "/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200"}
   - it: off by default the server command is the plain one
     template: templates/statefulset.yaml
     values: [../ci/values-kmip.yaml]

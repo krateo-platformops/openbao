@@ -1,7 +1,8 @@
 {{- if not (include "openbao.csrOnly" .) }}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
-# Headless: stable per-pod names for raft peers and for the init job (publishes not ready addresses).
+# Headless: stable per-pod names for raft peers and for the chart's jobs. It publishes not ready addresses: a sealed server is
+# not ready, and its peers, the init Job and the status Job must still reach it.
 apiVersion: v1
 kind: Service
 metadata:

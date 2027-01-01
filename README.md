@@ -35,9 +35,25 @@ and give one base64 PGP public key per init share (`init.pgpPublicKeys`). See [e
 gpg --export <key id> | base64 -w0     # one value of init.pgpPublicKeys
 ```
 
-## Ready does not mean unsealed
+## Ready means open
 
-A server pod stays Ready while it is sealed. What shows the state:
+A server pod is Ready when its store is open (unsealed). A sealed one runs, shows `0/1` and is never restarted for being sealed.
+One exception: before the very first initialisation a server is Ready too, so that `helm install --wait` gets as far as the init Job.
+
+* **A rolling update stops at the first server that does not open.** The other two stay open and serve. When the seal key can be
+  used again the sealed server opens by itself and the update goes on; nothing has to be started by hand. A `helm upgrade --wait`
+  that runs out of time meanwhile reports a failure: run it again afterwards.
+* **Known limit.** If the key service is unreachable in a way that connections hang, and the leading server is restarted in that
+  time, signing can pause for about two minutes; it resumes by itself.
+  Both must come together: when connections are refused instead, the pause was about 1 second in tests, and when another server
+  than the leading one restarts first there was none.
+* **When the key service is back** a restart of all servers finishes by itself. In tests all three were ready after 17 to 43 seconds
+  if connections had been hanging, and after about 3.5 to 5 minutes if they had been refused: a server that cannot reach the key
+  service ends and is started again, and Kubernetes waits longer before each new start.
+* **With `unseal.mode: shamir`** an update waits at every server until you have unsealed it.
+* **Node drains**: while one server is sealed the PodDisruptionBudget refuses to evict an open one. A sealed one may always be evicted.
+
+What shows the state:
 
 ```sh
 kubectl exec -n <ns> <release>-0 -c openbao -- bao status | grep '^Sealed'        # one pod
@@ -90,7 +106,7 @@ is in docs/design.md, "Backup".
 | `unseal.mode` + `unseal.<mode>` | the hosting profile (closed schema per mode) |
 | `init` | shares, threshold, PGP public keys |
 | `selfInit` | off by default: the store initialises itself at first start, no recovery keys and no root token exist (needs auto-unseal) |
-| `transit.keys[]` | `{name, type: ed25519 \| aes256-gcm96, exportable: false, rotationPeriod}` |
+| `transit.keys[]` | `{name, type: ed25519 \| ecdsa-p256 \| ecdsa-p384 \| aes256-gcm96, exportable: false, rotationPeriod}` |
 | `transit.disableUpsert` | default `true`: `encrypt` never creates a missing key (a deleted key stays deleted even under a token that holds `create`) |
 | `kv` | opt-in KV v2 engine (`enabled`, `mount`, default `secret`) for consumers' exact-path secrets |
 | `consumers[]` | `{name, serviceAccount, namespace, policy: {operations: [sign\|verify\|encrypt\|decrypt], keys: [...], listKeys: false, kv: [{path, capabilities: [create\|read\|update]}]}}`; `listKeys` adds `list` on `transit/keys` (names only); `kv` paths are exact (no `*`, `+`, `..`), grant `data/<path>` plus read-only `metadata/<path>`, never delete or list |
@@ -107,7 +123,8 @@ is in docs/design.md, "Backup".
 | Path | Type | Required | Note |
 | --- | --- | --- | --- |
 | `tls.certManager.issuerRef.name` | string | yes | cert-manager issuer for the API certificate |
-| `init.pgpPublicKeys` | list of base64 strings | yes | exactly `init.shares` (default 5) keys |
+| `init.pgpPublicKeys` | list of base64 strings | yes, unless `selfInit` | exactly `init.shares` (default 5) keys |
+| `init.enabled`, `selfInit.enabled` | bool | no | `false` and `true`: the store initialises itself, no PGP keys (see "Self-initialisation") |
 | `unseal.mode` | `kmip` | yes | |
 | `unseal.kmip.endpoint` | string `host:port` | yes | the KMIP server |
 | `unseal.kmip.kmsKeyId` | string | yes | id of the active wrapping key on the KMIP server |
@@ -160,7 +177,8 @@ without auto-unseal.
   and JWTs as `hmac-sha256:` values, so a use of the administration role or of a repair role shows up in the log stream.
 * **Only pod 0 initialises, and only when it is sure.** It starts the stanza only when every other peer has answered "not
   initialised". A peer that does not answer (not started, name not resolved) means pod 0 waits and says which one
-  (`self-initialisation: waiting, no answer yet from: ...`). A peer that holds a store means pod 0 joins it.
+  (`self-initialisation: waiting, no answer yet from: ...`). It waits only while initialising is possible: one peer that holds a
+  store is enough to join it, and with the mark (below) and data on its own volume pod 0 starts at once, whatever the peers say.
 * **A mark that the release was initialised once.** After the first success a hook Job writes the ConfigMap
   `<release>-initialised`. If the mark exists and pod 0 finds its own volume empty and no peer holding a store, pod 0
   refuses to start with: "This key store was initialised before, but its storage is empty. Restore it from a snapshot." To start
@@ -261,6 +279,10 @@ peer is a voter; if that does not happen within 5 minutes the Job fails and says
 With node-local volumes, a re-created volume may bind to another node; with `antiAffinity.mode: required` a peer can then stay
 Pending. Use network storage, or `preferred`.
 
+**Together with the certificate request** (`unseal.kmip.csr`, next section): set both from the start. Phase 1 installs only the
+request, no server and no mark; the store initialises itself in phase 2, at the first start with the signed certificate. The
+end-to-end gate runs this combination.
+
 ## Request the KMIP client certificate in the cluster
 
 Some KMIP services sign the client certificate from a certificate request, so the private key never has to leave you. With
@@ -300,6 +322,7 @@ limits it to exactly that one Secret name and one ConfigMap name (RBAC cannot re
 ```sh
 helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1
 hack/e2e.sh         # kind end-to-end (CI: .github/workflows/e2e.yaml); needs docker/kind, run by CI
+hack/e2e-rollout.sh # the same, on its own cluster: updates, rolling restarts without the seal key, self-initialisation
 hack/test.sh        # lint + render every unseal mode + no-key-material grep + helm-unittest; no cluster needed
 ```
 

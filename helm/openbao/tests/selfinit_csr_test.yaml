@@ -1,0 +1,45 @@
+suite: self-initialisation together with the certificate request
+release: {name: openbao, namespace: krateo-system}
+templates:
+  - templates/csr-request.yaml
+  - templates/csr-install.yaml
+  - templates/statefulset.yaml
+  - templates/configmap.yaml
+  - templates/ops-configmaps.yaml
+  - templates/mark-job.yaml
+  - templates/init-job.yaml
+tests:
+  - it: phase 1 renders only the request, no server and no mark Job
+    values: [../ci/values-selfinit-csr.yaml]
+    asserts:
+      - hasDocuments: {count: 6}
+        template: templates/csr-request.yaml
+      - hasDocuments: {count: 0}
+        template: templates/csr-install.yaml
+      - hasDocuments: {count: 0}
+        template: templates/statefulset.yaml
+      - hasDocuments: {count: 0}
+        template: templates/configmap.yaml
+      - hasDocuments: {count: 0}
+        template: templates/mark-job.yaml
+      - hasDocuments: {count: 0}
+        template: templates/init-job.yaml
+  - it: phase 2 renders the self-initialising server with the requested certificate, the check hook and the mark Job
+    values: [../ci/values-kmip-csr-cert.yaml, ../ci/values-selfinit-csr.yaml]
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/csr-request.yaml
+      - hasDocuments: {count: 2}
+        template: templates/csr-install.yaml
+      - hasDocuments: {count: 1}
+        template: templates/mark-job.yaml
+      - hasDocuments: {count: 0}
+        template: templates/init-job.yaml
+      - matchRegex: {path: 'spec.template.spec.containers[0].args[0]', pattern: 'selfinit\.hcl'}
+        template: templates/statefulset.yaml
+      - exists: {path: 'spec.template.metadata.annotations["checksum/kmip-client-cert"]'}
+        template: templates/statefulset.yaml
+      - exists: {path: 'data["selfinit.hcl"]'}
+        template: templates/configmap.yaml
+      - matchRegex: {path: 'data["config.hcl"]', pattern: 'client_cert *= "/openbao/unseal/kmip/client/tls\.crt"'}
+        template: templates/configmap.yaml

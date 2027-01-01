@@ -1,15 +1,38 @@
-# Values fragment: a consumer that can only sign (and read the public key of) the key `audit-checkpoint`.
+# Values fragment: the key store side of the signed head of the chart krateo-audit-worm. Two consumers: the
+# seal job signs and writes the head record, the verify job reads it. hack/test-audit-example.sh holds this file against what
+# that chart asks for.
 transit:
   keys:
     - name: audit-checkpoint
-      type: ed25519          # signing key
+      type: ecdsa-p256       # the only type krateo-audit-worm accepts (its log says key_wrong_type otherwise)
       exportable: false      # the only accepted value
-      rotationPeriod: 720h   # new key version every 30 days; old versions still verify
+      # No automatic rotation: the verify job trusts only public keys pinned in checkpoint.publicKeys. Rotate by hand and pin
+      # the new version's public key; old versions still verify.
+      rotationPeriod: "0"
 
+kv: {enabled: true}          # holds the head record
+
+auth:
+  kubernetes:
+    audience: audit-worm-sign                    # checkpoint.signer.transit.auth.audience
+
+# Both ServiceAccounts are created by krateo-audit-worm (<name>-seal and <name>-verify); give the namespace it runs in.
+# podLabels admits only these pods, not their whole namespace. All consumers of a namespace need them, so leave them out if
+# krateo-audit-worm shares this release's namespace while conformanceProbe.enabled is true.
 consumers:
-  - name: audit-checkpoint-signer
-    serviceAccount: audit-signer       # this ServiceAccount, in this namespace, and no other
+  - name: audit-seal                             # auth.sealRole: consumer-audit-seal
+    serviceAccount: krateo-audit-worm-seal
     namespace: krateo-system
+    podLabels: {app: krateo-audit-worm-seal}
     policy:
-      operations: [sign]               # add `verify` for a verifier, or give the verifier its own consumer
+      operations: [sign]
       keys: [audit-checkpoint]
+      kv: [{path: audit-worm/head, capabilities: [create, read, update]}]
+  - name: audit-verify                           # auth.verifyRole: consumer-audit-verify
+    serviceAccount: krateo-audit-worm-verify
+    namespace: krateo-system
+    podLabels: {app: krateo-audit-worm-verify}
+    policy:
+      operations: [verify]
+      keys: [audit-checkpoint]
+      kv: [{path: audit-worm/head, capabilities: [read]}]
