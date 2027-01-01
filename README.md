@@ -102,6 +102,9 @@ the status job could not read it. With `never` the line also says when the backu
 when two runs in a row (two windows of 5 minutes) say that it is older than `alerts.backupMaxAgeSeconds` or `unknown`, or still `never` that long after the CronJob was created. The default, 13 hours, is
 a bit more than twice the default schedule of 6 hours: one failed run raises nothing, two do. Set it to match your `backup.schedule`.
 
+**What it says and what not.** A backup counts as successful when the store has given a complete snapshot and the S3 server has confirmed the upload with the
+checksum of what it received (of each part, for a snapshot above 15 MB); otherwise the job fails. It doesn't say that the file is still in the bucket, or that it can be restored: only a restore test shows that.
+
 The first scheduled backup of a new installation can be hours away. We recommend to start it by hand before the store holds anything that matters; it also shows at once whether the bucket and its login work:
 
 ```sh
