@@ -1139,8 +1139,9 @@ step_shamir() {
 
 # ---- the backup login that is copied from another namespace, and a login that may not delete
 backup_job() { # NS NAME: one backup by hand, with the test server's CA; its result, and its log in backup.log
+  # the Job keeps its owner, as with the README's command: only then does the CronJob count it as its last success
   kubectl delete job "$2" -n "$1" --ignore-not-found >/dev/null
-  kubectl create job "$2" --from=cronjob/openbao-snapshot -n "$1" --dry-run=client -o json | jq 'del(.metadata.ownerReferences) | .spec.backoffLimit = 0 | .spec.template.spec.containers[0].env += [{"name":"S3CMD_EXTRA_FLAG","value":"--region=us-east-1 --ca-certs=/openbao/tls/ca.crt"}]' | kubectl create -n "$1" -f - >/dev/null || return 1
+  kubectl create job "$2" --from=cronjob/openbao-snapshot -n "$1" --dry-run=client -o json | jq '.spec.backoffLimit = 0 | .spec.template.spec.containers[0].env += [{"name":"S3CMD_EXTRA_FLAG","value":"--region=us-east-1 --ca-certs=/openbao/tls/ca.crt"}]' | kubectl create -n "$1" -f - >/dev/null || return 1
   job_ended() { [ -n "$(kubectl get job "$2" -n "$1" -o jsonpath='{.status.conditions[?(@.status=="True")].type}')" ]; }
   retry 240 job_ended "$1" "$2"; kubectl logs -n "$1" "job/$2" --tail=20 > "$WORK/backup.log" 2>&1 || true
   kubectl get job "$2" -n "$1" -o json | jq -e '.status.succeeded == 1' >/dev/null
@@ -1220,7 +1221,8 @@ EOF
 
   log "login: the store refuses the login"
   s3_login remove store-two || fail "login: control: the login cannot be removed"
-  obj=$(last_success "$ns"); [ -n "$obj" ] || fail "login: control: no backup has succeeded so far"
+  obj=$(kubectl get job by-hand-3 -n "$ns" -o jsonpath='{.status.completionTime}'); [ -n "$obj" ] || fail "login: control: no backup has succeeded so far"
+  counted() { [ "$(last_success "$ns")" = "$obj" ]; }; retry 60 counted || fail "login: the last backup by hand is not counted: $(last_success "$ns"), it ended $obj"
   ! backup_job "$ns" by-hand-4 || fail "login: control: the backup goes through with a login that does not exist"
   line=$(status_line "$ns") || fail "login: no status line"; log "login: refused, the last good backup stays $obj: $line"
   [ "$(last_backup "$line")" = "$obj" ] || fail "login: after a refused login the status line does not carry the time of the last good backup"
