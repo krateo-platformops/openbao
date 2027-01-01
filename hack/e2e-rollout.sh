@@ -1146,6 +1146,17 @@ EOF
   [ "$(uids "$ns")" = "$u" ] || fail "login: servers were restarted: $(uids "$ns"), before $u"
   all_unsealed "$ns" && signs "$ns" "$WORK/l.pem" || fail "login: the store does not serve without a backup login"
   log "login: backups fail, the store was never restarted and signs, and an upgrade goes through"
+
+  log "login: no server answers the status job: how late is its line?"
+  kubectl get networkpolicy openbao -n "$ns" -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields)' > "$WORK/netpol.json"
+  jq '.spec.ingress = []' "$WORK/netpol.json" | kubectl replace -f - >/dev/null || fail "login: control: the network rule cannot be changed"; sleep 15
+  n=$(date +%s); p1=$(status_line "$ns") || fail "login: no status line while no server answers"
+  n=$(($(date -d "$(jq -r .time <<< "$p1")" +%s) - $(date -d "$(kubectl get job e2e-status -n "$ns" -o jsonpath='{.metadata.creationTimestamp}')" +%s)))
+  kubectl replace -f "$WORK/netpol.json" >/dev/null
+  log "login: the line came $n s after the start of the Job: $p1"
+  printf '%s' "$p1" | jq -e '.status == "problem" and .unreachable_pods == 3' >/dev/null || fail "login: control: the servers did answer"
+  [ "$n" -ge 15 ] && [ "$n" -le 150 ] || fail "login: the line needs $n s: not a wait for silent servers, or too close to the window's end"
+  retry 120 all_unsealed "$ns" && retry 120 has_active "$ns" && signs "$ns" "$WORK/l.pem" || fail "login: the store does not sign after the network rule is back"
 }
 
 # cert_until FILE SECONDS: the same request, signed by the test CA with an end that many seconds from now (cert-manager gives an hour at least)

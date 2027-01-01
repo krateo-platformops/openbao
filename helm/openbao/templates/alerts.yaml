@@ -87,7 +87,7 @@ spec:
   thresholdType: above
   interval: 5m
   consecutiveWindows: 2
-  description: {{ printf "The certificate the key store shows to its key service has fewer than %d days left, has expired or could not be read; days_left in the newest line says which. Running servers stay open, but a server that restarts after the expiry stays closed. Renew it before that (README)." (int .Values.unseal.kmip.clientCertificate.warnDays) | quote }}
+  description: {{ printf "The certificate the key store shows to its key service has fewer than %d days left, has expired or could not be read; days_left in the newest line says which. If nobody renews it, running servers stay open after the expiry, but a server that restarts stays closed, and with all of them restarted the key store is closed. This clears only when a renewed certificate is installed; how: README, 'Renew the client certificate'." (int .Values.unseal.kmip.clientCertificate.warnDays) | quote }}
 {{- end }}
 {{- end }}
 {{- end }}

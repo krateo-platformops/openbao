@@ -107,7 +107,7 @@ tests:
       - matchRegex: {path: spec.where, pattern: "JSONExtractString\\(Body, 'msg'\\) = 'openbao client certificate' AND JSONExtractString\\(Body, 'level'\\) = 'WARN'"}
       - matchRegex: {path: spec.where, pattern: "'krateo-system' AND ResourceAttributes\\['telemetry.source'\\] = ''$"}
       - notMatchRegex: {path: spec.where, pattern: "(?i)select"}
-      - matchRegex: {path: spec.description, pattern: "fewer than 45 days"}
+      - matchRegex: {path: spec.description, pattern: "fewer than 45 days.*a server that restarts stays closed.*Renew the client certificate"}
       - equal: {path: spec.interval, value: 5m}
       - equal: {path: spec.consecutiveWindows, value: 2}
       - equal: {path: spec.thresholdType, value: above}

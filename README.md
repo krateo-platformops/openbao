@@ -82,6 +82,9 @@ WHERE JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['
 ORDER BY Timestamp DESC LIMIT 12
 ```
 
+The line comes early in its window also when no server answers: the job reads the time of the last backup for at most 30 seconds, asks each
+server for at most 20, and then prints the line (three servers: 90 seconds and the start of the pod). Kubernetes ends the whole job after 240 seconds. So a slow run stays in its own window of 5 minutes.
+
 All Alerts read the lines from that log store, a ClickHouse in which the function `hasAllTokens` can be used: from 26.2 on as it is, in 25.12 with the setting
 `enable_full_text_index`. **If the log store refuses a query, the Alert stays quiet:** it keeps its last state and opens nothing. Only its condition
 says so, `Evaluating` is then `False` with the reason `QueryFailing`. Look once after switching the Alerts on:
@@ -121,11 +124,13 @@ Set these values in the first phase of the certificate request already, so that 
 With `requireLogin` a Job runs before anything is changed. Without a complete Secret a **new** store isn't made: the release stops, and
 `kubectl logs job/<release>-needs-backup-login -n <ns>` names the Secret, the missing keys and the source. Once the login is there, repeat the same
 command. A store that is already initialised is never held up by it. A changed login is used by the first backup after `login.refreshInterval`. If the source
-can't be read any more, the last login stays in use.
+can't be read any more, the last login stays in use and the backups go on. To see that, look at the ExternalSecret: `kubectl get externalsecret <release>-backup-login -n <ns>`
+shows `READY` `False` then. It is no Alert, and the release itself stays as it is.
 
 **A login that may not delete.** The backup job deletes files older than `backup.s3.expireDays` itself. If the bucket removes old files by a rule of its
 own, set `expireDays` far above that rule (for example 3650): the job then never deletes, and the login needs only list, read and write. Keep old
-versions in the bucket too, because whoever may write can also overwrite. The rule goes on deleting when backups have stopped, so react to the Alert `<release>-backup-old` in time.
+versions in the bucket too, because whoever may write can also overwrite. **The rule goes on deleting when backups have stopped:** the last good one is gone when it reaches the age of the rule, in a bucket with versions when its
+old version does too. The Alert `<release>-backup-old` comes long before (13 hours by default); nothing else stops the deletion.
 Every file has the date and the time of its backup (UTC, to the minute) in its name.
 
 The time of the last backup is the CronJob's own. A CronJob that was deleted and created again (also by `helm uninstall` and a new installation) starts at `never`,
@@ -379,6 +384,18 @@ Some KMIP services sign the client certificate from a certificate request, so th
    certificate is public and never enters the Secret, so nothing can read the key through it). The request Job and its RBAC disappear
    with that upgrade. A new certificate for the same key: `helm upgrade` with it again; the pods restart one at a time. **Renew while the old one is
    still valid:** running servers stay open after it has expired, but a server that restarts then stays closed until the new one is there.
+
+### Renew the client certificate
+
+The Alert `<release>-certificate` comes `unseal.kmip.clientCertificate.warnDays` days (30) before the end. It clears only when the status job reads a
+certificate that is valid for longer, or when that job stops (then `<release>-status-silent` comes).
+
+1. Have the request in the ConfigMap `<name>-csr` signed again. It stays there; the private key stays the same.
+2. `helm upgrade` with the new `unseal.kmip.csr.certificate`. A Job checks it first, then the servers restart one at a time.
+3. Check that all servers are open, and only then withdraw the old certificate at the KMIP service.
+
+After the expiry the same steps bring a closed server back, with all data. Until then every upgrade with the expired certificate is refused. For a new private key see
+[docs/design.md](docs/design.md).
 
 If the Secret exists but the ConfigMap `<name>-csr` is lost, the Job fails and says so: delete the Secret (only if nothing uses the key) and run step 1 again, or restore the ConfigMap from a copy of the request.
 
