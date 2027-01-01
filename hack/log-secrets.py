@@ -71,7 +71,7 @@ def search(known, logs, expected):
         short += not p
         for x in p:
             want[x] = r["name"]
-    rows = collections.defaultdict(lambda: [0, 0, collections.Counter()])
+    rows = collections.defaultdict(lambda: [0, 0, collections.Counter(), 0])
     for d in sorted(glob.glob(logs + "/*_*_*/*/")):
         pod, container = d.rstrip("/").split("/")[-2:]
         ns, pod = pod.split("_")[:2]
@@ -80,19 +80,20 @@ def search(known, logs, expected):
         t = text(d)
         row[0] += 1
         row[1] += t.count(b"\n")
+        row[3] += not t
         for name, form in FORMS.items():
             row[2][name] += len(form.findall(t))
         for x, name in want.items():
             if x in t:
                 row[2]["the value of " + name] += 1
     bad = 0
-    for name, (pods, lines, hits) in sorted(rows.items()):
+    for name, (pods, lines, hits, empty) in sorted(rows.items()):
         hits = +hits
         planted = name.startswith("bao-planted ")
         silent = not lines and not name.endswith(QUIET)
         ok = bool(hits) == planted and not silent
         bad += not ok
-        print("[logs] %s %s: %d pods, %d lines, %s" % ("ok  " if ok else "FAIL", name, pods, lines, ", ".join("%s (%d)" % h for h in sorted(hits.items())) or ("no line at all" if silent else "no secret")))
+        print("[logs] %s %s: %d pods, %d of them without a line, %d lines, %s" % ("ok  " if ok else "FAIL", name, pods, empty, lines, ", ".join("%s (%d)" % h for h in sorted(hits.items())) or ("no line at all" if silent else "no secret")))
     for p in open(expected).read().split("\n"):
         if p and not any(re.search(p, n) for n in rows):
             bad += 1

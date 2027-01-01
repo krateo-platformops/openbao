@@ -1284,7 +1284,15 @@ spec:
       containers:
         - name: keeper
           image: mirror.gcr.io/library/busybox:1.37
-          command: [sh, -c, 'while [ ! -e /tmp/stop ]; do cp -au /var/log/pods/bao-* /keep/ 2>/dev/null; usleep 300000; done; touch /tmp/stopped; sleep 86400']
+          command:
+            - sh
+            - -c
+            # by size, not by time: a file that grows within the second in which it was copied has the same time
+            - |
+              copy() { find /var/log/pods/bao-* -type f 2>/dev/null | while read -r f; do t=/keep/${f#/var/log/pods/}
+                [ "$(stat -c %s "$f" 2>/dev/null)" = "$(stat -c %s "$t" 2>/dev/null)" ] || { mkdir -p "${t%/*}"; cp "$f" "$t" 2>/dev/null; }; done; }
+              while [ ! -e /tmp/stop ]; do copy; usleep 300000; done
+              copy; touch /tmp/stopped; sleep 86400
           volumeMounts: [{name: pods, mountPath: /var/log/pods, readOnly: true}, {name: keep, mountPath: /keep}]
       volumes: [{name: pods, hostPath: {path: /var/log/pods}}, {name: keep, emptyDir: {}}]
 EOF
