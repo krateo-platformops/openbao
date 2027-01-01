@@ -62,6 +62,11 @@ mutate "gcpckms: a credential counts"       identity_test.yaml $H '(or $u.creden
 mutate "egress: policy type follows the switch" networkpolicy_test.yaml templates/networkpolicy.yaml 'policyTypes: [Ingress{{ if .Values.networkPolicy.egress.enabled }}, Egress{{ end }}]' 'policyTypes: [Ingress]'
 mutate "egress: KMIP port from the endpoint" networkpolicy_test.yaml templates/networkpolicy.yaml '(regexFind ":[0-9]+$" .Values.unseal.kmip.endpoint)' '(regexFind ":5696$" .Values.unseal.kmip.endpoint)'
 mutate "break glass: generate-root is off by default" signing_keys_test.yaml templates/configmap.yaml '{{- if .Values.listener.unauthedGenerateRoot }}' '{{- if true }}'
+mutate "schema: the global values are taken" schema_test.yaml values.schema.json '    "global": {' '    "globals": {'
+mutate "schema: closed next to the global values" schema_test.yaml values.schema.json '  "title": "openbao chart values",
+  "type": "object",
+  "additionalProperties": false,' '  "title": "openbao chart values",
+  "type": "object",'
 mutate "consumer podLabels: dropped from the rule" signing_keys_test.yaml templates/networkpolicy.yaml '{{- if and .ns .podLabels }}' '{{- if false }}'
 mutate "consumer podLabels: labelled namespace stays closed" signing_keys_test.yaml templates/networkpolicy.yaml '{{- if and .ns (not .podLabels) }}' '{{- if .ns }}'
 mutate "consumer podLabels: mixed namespace refused" signing_keys_test.yaml $H '{{- if hasKey $unl $ns -}}' '{{- if false -}}'

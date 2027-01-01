@@ -6,6 +6,12 @@ tests:
   - it: refuses an unknown top-level key
     set: {bogus: 1}
     asserts: [{failedTemplate: {}}]
+  - it: takes the global values that a composition controller adds
+    set: {global: {compositionId: 11111111-2222-3333-4444-555555555555, compositionName: openbao, compositionNamespace: team, compositionKind: Openbao, compositionApiVersion: composition.krateo.io/v0-3-1}}
+    asserts: [{notFailedTemplate: {}}]
+  - it: refuses an unknown top-level key next to the global values
+    set: {global: {compositionName: openbao}, bogus: 1}
+    asserts: [{failedTemplate: {errorPattern: bogus}}]
   - it: refuses an unknown unseal mode
     set: {unseal.mode: file}
     asserts: [{failedTemplate: {}}]

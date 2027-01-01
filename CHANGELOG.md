@@ -18,6 +18,10 @@ gets one more container and the right to read one CronJob.
 
 - `hack/e2e-rollout.sh` ends with a search for secrets in the logs of every container that ran, also of Pods that are gone (`hack/log-secrets.py`), with planted ones as the control. The README says what the audit log on standard output holds in plain text and what only as a hash.
 
+### Fixed
+
+- **The values schema takes `global`.** A parent chart or a composition controller adds it to the values of every chart; until now the closed schema refused the installation then. The chart does not use it, and any other unknown key is still refused.
+
 ### Changed
 
 - **Every Alert has the label `observability.krateo.io/analysis: "human"`:** a person looks into it, no automatic analysis.

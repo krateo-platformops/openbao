@@ -8,6 +8,11 @@
     "unseal"
   ],
   "properties": {
+    "global": {
+      "type": "object",
+      "title": "Values a parent chart or a controller hands to every chart; not used here",
+      "additionalProperties": true
+    },
     "fullnameOverride": {
       "type": "string",
       "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
