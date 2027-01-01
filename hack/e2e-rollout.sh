@@ -230,6 +230,19 @@ EOF
 }
 
 # ---------------------------------------------------------------- the steps
+# shared_names NS: what the release in NS has outside its namespace, for the sign-in and at its consumers, one per line
+shared_names() {
+  kubectl get clusterrolebinding,role,rolebinding -A -o json | jq -r --arg ns "$1" '.items[] | select(.metadata.namespace != $ns)
+    | select(any(.subjects[]?; .namespace == $ns) or (.kind == "Role" and (.metadata.name | test("^openbao-ca-" + $ns + "$|^" + $ns + "-openbao-[0-9a-f]{8}-ca$"))))
+    | [.kind, (.metadata.namespace // "-"), .metadata.name] | join(" ")' | sort
+}
+# old_names NS: exactly the names of PREVIOUS_VERSION, nothing left of the new ones
+old_names() {
+  [ "$(shared_names "$1")" = "$(printf '%s\n' "ClusterRoleBinding - $1-openbao-auth-delegator" "Role $NS_C openbao-ca-$1" "RoleBinding $NS_C openbao-ca-$1" | sort)" ]
+}
+new_names() {
+  [ "$(shared_names "$1" | sed -E 's/-[0-9a-f]{8}-/-HASH-/')" = "$(printf '%s\n' "ClusterRoleBinding - $1-openbao-HASH-auth-delegator" "Role $NS_C $1-openbao-HASH-ca" "RoleBinding $NS_C $1-openbao-HASH-ca" | sort)" ]
+}
 step_upgrade() {
   kubectl create namespace "$NS_U"
   kubectl create configmap kmip-ca -n "$NS_U" --from-file=ca.crt="$WORK/kmip-ca.crt"
@@ -239,6 +252,7 @@ step_upgrade() {
   retry 300 all_unsealed "$NS_U" || fail "upgrade: $PREVIOUS_VERSION did not open"
   public_key "$NS_U" > "$WORK/u.pem"
   signs "$NS_U" "$WORK/u.pem" || fail "upgrade: $PREVIOUS_VERSION does not sign"
+  old_names "$NS_U" || { shared_names "$NS_U"; fail "upgrade: control: $PREVIOUS_VERSION has other shared objects than expected"; }
   local old m; old=$(uid "$NS_U" 0)
   watch_start "$NS_U"
   helm upgrade openbao "$CHART" -n "$NS_U" -f "$WORK/values-u.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "upgrade: helm upgrade from $PREVIOUS_VERSION"
@@ -248,11 +262,18 @@ step_upgrade() {
   log "upgrade: at most $m server(s) closed at the same time"
   [ "$m" -le 1 ] || fail "upgrade: $m servers were closed at the same time"
   signs "$NS_U" "$WORK/u.pem" || fail "upgrade: the old public key does not verify a new signature"
+  new_names "$NS_U" || { shared_names "$NS_U"; fail "upgrade: the update left an old name, or a new one is missing"; }
   log "upgrade: back to $PREVIOUS_VERSION"
   helm rollback openbao 1 -n "$NS_U" --wait --timeout 15m >/dev/null || fail "upgrade: helm rollback to $PREVIOUS_VERSION"
   retry 300 all_unsealed "$NS_U" || fail "upgrade: not all servers are open after the way back"
   case "$(kubectl get sts openbao -n "$NS_U" -o jsonpath='{.metadata.labels.helm\.sh/chart}')" in "openbao-$PREVIOUS_VERSION") ;; *) fail "upgrade: the way back did not bring $PREVIOUS_VERSION";; esac
   signs "$NS_U" "$WORK/u.pem" || fail "upgrade: no valid signature after the way back"
+  old_names "$NS_U" || { shared_names "$NS_U"; fail "upgrade: the way back left a new name, or an old one is missing"; }
+  # planted: a Role with a new name left at the consumers has to be noticed
+  kubectl create role "$NS_U-openbao-00000000-ca" -n "$NS_C" --verb=get --resource=configmaps --resource-name=planted >/dev/null
+  old_names "$NS_U" && fail "upgrade: control: a Role left behind at the consumers is not noticed"
+  kubectl delete role "$NS_U-openbao-00000000-ca" -n "$NS_C" >/dev/null
+  log "upgrade: after the way back one sign-in binding and the Role at the consumers, both with the old names; a planted leftover was noticed"
   log "upgrade: an update that stands still because the key service refuses the key, and the way back from there"
   local u0 u1 u2; u0=$(uid "$NS_U" 0); u1=$(uid "$NS_U" 1); u2=$(uid "$NS_U" 2)
   seal_key refused
@@ -271,6 +292,7 @@ step_upgrade() {
   is_open "$NS_U" 2 && fail "upgrade: control: openbao-2 is open although the key service refuses the key"
   [ "$(uid "$NS_U" 0) $(uid "$NS_U" 1)" = "$u0 $u1" ] || fail "upgrade: the way back restarted a server that had not been updated"
   signs "$NS_U" "$WORK/u.pem" || fail "upgrade: the two open servers do not sign after the way back"
+  old_names "$NS_U" || { shared_names "$NS_U"; fail "upgrade: the second way back left a new name, or an old one is missing"; }
   seal_key active
   retry 300 all_unsealed "$NS_U" || fail "upgrade: openbao-2 did not open after the way back with the key back"
   helm upgrade openbao "$CHART" -n "$NS_U" -f "$WORK/values-u.yaml" -f "$EXAMPLE" --wait --timeout 15m >/dev/null || fail "upgrade: the second update"
