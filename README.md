@@ -85,6 +85,9 @@ ORDER BY Timestamp DESC LIMIT 12
 The line comes early in its window also when no server answers: the job reads the time of the last backup for at most 30 seconds, asks each
 server for at most 20, and then prints the line (three servers: 90 seconds and the start of the pod). Kubernetes ends the whole job after 240 seconds. So a slow run stays in its own window of 5 minutes.
 
+Every Alert has the label `observability.krateo.io/analysis: "human"`: an alert provider that knows it opens the incident for a person and gives the key store's log
+lines to no model. The label is fixed. One that doesn't know it ignores it.
+
 All Alerts read the lines from that log store, a ClickHouse in which the function `hasAllTokens` can be used: from 26.2 on as it is, in 25.12 with the setting
 `enable_full_text_index`. **If the log store refuses a query, the Alert stays quiet:** it keeps its last state and opens nothing. Only its condition
 says so, `Evaluating` is then `False` with the reason `QueryFailing`. Look once after switching the Alerts on:
@@ -259,6 +262,15 @@ without auto-unseal.
   ```
 * **Audit log**: with `selfInit.audit.stdout` (default true) every request is written to the pod's standard output with tokens
   and JWTs as `hmac-sha256:` values, so a use of the administration role or of a repair role shows up in the log stream.
+  Who may read the pod's log reads this:
+  - **Only as `hmac-sha256:` hash:** tokens and their accessors, and every text value in the data of a request or an answer: JWTs, the
+    data to sign, signatures, the values of KV records. The hash is keyed with a salt that stays in the store. Equal values have
+    equal hashes.
+  - **In plain text:** time, operation, path (so also the names of keys, roles and KV records), the names of the data fields, numbers,
+    yes/no values and times in the data, role and policy names, the caller's ServiceAccount, its namespace and UID, the client's
+    address, lease ids, and the text of an error. So don't put anything secret into a name or a path.
+
+  This is how OpenBao writes it by default. The chart sets neither `log_raw` nor an exception for a field; whoever administers the store can.
 * **Only pod 0 initialises, and only when it is sure.** It starts the stanza only when every other peer has answered "not
   initialised". A peer that does not answer (not started, name not resolved) means pod 0 waits and says which one
   (`self-initialisation: waiting, no answer yet from: ...`). It waits only while initialising is possible: one peer that holds a

@@ -33,6 +33,9 @@
 #   shamir    first installation with --wait, restore of a snapshot and new shares, with sealed servers opened by hand through their
 #             internal names; a rolling restart waits at each server until it is unsealed
 #
+# At the end, whatever the steps were: the logs of every container that ran in a bao- namespace, also of Pods that are long gone, are
+# searched for secrets, one row per container (hack/log-secrets.py). LOG_SEARCH=false leaves it out.
+#
 # STEPS="selfinit refused" runs some of them ("refused", "away", "takeover", "drain", "closed",
 # "restart" and "emptied" need "selfinit"). CHART=<dir> tests another chart tree.
 set -euo pipefail
@@ -49,6 +52,7 @@ STEPS=${STEPS:-upgrade selfinit refused away takeover drain closed restart empti
 HOLD=${HOLD:-150}   # seconds a stopped rollout is watched
 TAKEOVER_LIMIT=${TAKEOVER_LIMIT:-180}   # seconds; the documented pause is about two minutes
 ESO_VERSION=${ESO_VERSION:-2.15.0}
+LOG_SEARCH=${LOG_SEARCH:-true}   # search all container logs for secrets at the end
 SETTLE=${SETTLE:-600}   # seconds a step waits for the rollout of the step before (the kubelet's longest restart pause is 5 minutes)
 NS_K=e2e-kmip; NS_U=bao-upgrade; NS_I=bao-selfinit; NS_S=bao-shamir; NS_F=bao-first; NS_B=bao-backup; NS_R=bao-retained; NS_3=e2e-s3; NS_L=bao-login; NS_C=krateo-system   # NS_C: where the example's consumers live
 EXAMPLE="$here/examples/audit-checkpoint-signer.yaml"
@@ -1012,6 +1016,7 @@ step_shamir() {
     || fail "shamir: helm install --wait did not reach the init Job"
   kubectl get cm openbao-init-output -n "$ns" -o jsonpath='{.data.init-output\.json}' > "$WORK/init-s.json"
   for i in 0 1 2; do shares+=("$(decrypt_b64 "$(jq -r ".unseal_keys_b64[$i]" "$WORK/init-s.json")")"); done
+  for i in 0 1 2; do know "share $i of the store opened by hand" "${shares[$i]}"; done
   # with --wait done: openbao-0 is initialised and sealed, the two others wait for it. All three run, so all can be opened.
   sleep 20
   server_state "$ns" | sed 's/^/[shamir, installed] /'
@@ -1030,7 +1035,7 @@ step_shamir() {
   for i in 0 1 2; do open_by_hand "$i" || fail "shamir: openbao-$i could not be unsealed"; done
   for i in 0 1 2; do retry 60 ready "$ns" "$i" || fail "shamir: openbao-$i is open and not ready"; done
   log "shamir: restore of a snapshot"
-  root=$(decrypt_b64 "$(jq -r .root_token "$WORK/init-s.json")")
+  root=$(decrypt_b64 "$(jq -r .root_token "$WORK/init-s.json")"); know "root token of the store opened by hand" "$root"
   retry 120 has_active "$ns" || fail "shamir: no active server"
   as_root() { bao0 "$ns" "$(kubectl get pod -n "$ns" -l openbao-active=true -o jsonpath='{.items[0].metadata.name}')" env "BAO_TOKEN=$root" bao "$@"; }
   as_root write sys/policies/acl/e2e-before policy='path "x" { capabilities = ["read"] }' >/dev/null || fail "shamir: cannot write a policy"
@@ -1220,6 +1225,79 @@ step_certificate() {
   log "certificate: renewed, the same store, all three open"
 }
 
+# ---------------------------------------------------------------- no secret in any log
+# logs_start: from now on every node keeps a copy of the container logs, and the values of all Secrets are noted
+logs_start() {
+  : > "$WORK/known"; kubectl create namespace e2e-logs >/dev/null
+  kubectl apply -n e2e-logs -f - >/dev/null <<'EOF'
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: keeper}
+spec:
+  selector: {matchLabels: {app: keeper}}
+  template:
+    metadata: {labels: {app: keeper}}
+    spec:
+      tolerations: [{operator: Exists}]
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: keeper
+          image: mirror.gcr.io/library/busybox:1.37
+          command: [sh, -c, 'while [ ! -e /tmp/stop ]; do cp -au /var/log/pods/bao-* /keep/ 2>/dev/null; usleep 300000; done; touch /tmp/stopped; sleep 86400']
+          volumeMounts: [{name: pods, mountPath: /var/log/pods, readOnly: true}, {name: keep, mountPath: /keep}]
+      volumes: [{name: pods, hostPath: {path: /var/log/pods}}, {name: keep, emptyDir: {}}]
+EOF
+  kubectl rollout status daemonset/keeper -n e2e-logs --timeout=180s >/dev/null || fail "logs: control: nobody keeps the logs"
+  python3 "$here/hack/log-secrets.py" watch "$WORK/known" 2> "$WORK/watch.err" & LOG_WATCH=$!
+}
+know() { [ "$LOG_SEARCH" != true ] || printf '%s' "$2" | python3 "$here/hack/log-secrets.py" add "$WORK/known" "$1"; }
+# planted NAME VALUE: a container that writes the value into its log; the search has to find each of them
+planted() {
+  kubectl create secret generic "$1" -n bao-planted --from-literal=v="$2" >/dev/null
+  kubectl apply -n bao-planted -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: {name: $1}
+spec:
+  restartPolicy: Never
+  containers: [{name: $1, image: "mirror.gcr.io/library/busybox:1.37", command: [sh, -c, 'echo "value: \$V"'], env: [{name: V, valueFrom: {secretKeyRef: {name: $1, key: v}}}]}]
+EOF
+  kubectl wait -n bao-planted "pod/$1" --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null || fail "logs: control: the container $1 did not run"
+}
+step_logs() {
+  local ns t='' key p x
+  kill -0 "$LOG_WATCH" 2>/dev/null || { cat "$WORK/watch.err"; fail "logs: control: the values of the Secrets were not watched to the end"; }
+  kubectl create namespace bao-planted >/dev/null
+  for ns in "$NS_I" "$NS_L" "$NS_B" "$NS_F"; do t=$(consumer_token "$ns" krateo-audit-worm-seal consumer-audit-seal audit-worm-sign 2>/dev/null) && [ -n "$t" ] && break; t=; done
+  # without a store that gives a token (only some steps ran) the planted one has a token's form
+  [ -n "$t" ] || { t="s.$(openssl rand -hex 12)"; log "logs: no store gives a token now, the planted one is made up"; }
+  key=$(openssl ecparam -name prime256v1 -genkey -noout); x=$(openssl rand -hex 16); know "a value only the test knows" "$x"
+  planted planted-store-token "$t"; planted planted-serviceaccount-token "$(kubectl create token default -n bao-planted)"
+  planted planted-private-key "$key"; planted planted-known-value "$x"; planted planted-known-value-base64 "$(printf '%s' "$x" | base64)"
+  sleep 5; rm -rf "$WORK/logs"; mkdir "$WORK/logs"
+  for p in $(kubectl get pod -n e2e-logs -l app=keeper -o name); do
+    kubectl exec -n e2e-logs "$p" -- sh -c 'touch /tmp/stop; while [ ! -e /tmp/stopped ]; do sleep 1; done' </dev/null
+    kubectl exec -n e2e-logs "$p" -- tar -cf - -C /keep . </dev/null > "$WORK/l.tar" && tar -xf "$WORK/l.tar" -C "$WORK/logs" || fail "logs: control: the logs kept by $p cannot be read"
+    [ "$(tar -tf "$WORK/l.tar" | grep -vc '/$')" = "$(kubectl exec -n e2e-logs "$p" -- find /keep -type f </dev/null | wc -l | tr -d ' ')" ] || fail "logs: control: not all logs kept by $p arrived"
+  done
+  # the README on the audit log: the path in plain text, the token that came with it as a hash
+  case " $STEPS " in *" selfinit "*|*" login "*|*" backup "*)
+    grep -rhF '"path":"auth/kubernetes/login"' "$WORK/logs" > "$WORK/audit" || fail "logs: control: no sign-in in the audit log"
+    grep -F '"jwt":"hmac-sha256:' "$WORK/audit" > "$WORK/audit.hashed" || fail "logs: the audit log does not hash the token of a sign-in"
+    ! grep -F '"jwt":' "$WORK/audit" | grep -vF '"jwt":"hmac-sha256:' > "$WORK/audit.plain" || fail "logs: the audit log has $(wc -l < "$WORK/audit.plain") sign-ins whose token is no hash"
+    log "logs: $(wc -l < "$WORK/audit.hashed" | tr -d ' ') sign-ins in the audit log, every token only as a hash";; esac
+  # which containers must have been seen, by the steps that ran
+  { printf '%s\n' '^openbao/openbao$' '-ca/ca$' 'reconcile.*/reconcile$' '-status/collect$' '-status/publish$'
+    for p in store-token serviceaccount-token private-key known-value known-value-base64; do echo "^bao-planted planted-.*$p\$"; done
+    case " $STEPS " in *" selfinit "*|*" login "*) printf '%s\n' '-mark/mark$' '-kmip-csr/generate$' '-kmip-csr/publish$' '-kmip-cert/verify$';; esac
+    case " $STEPS " in *" selfinit "*) echo '-conformance.*/probe$';; esac
+    case " $STEPS " in *" shamir "*) printf '%s\n' '-init/init$' '-init/publisher$';; esac
+    case " $STEPS " in *" backup "*|*" login "*) printf '%s\n' '/snapshot$' '/last-backup$';; esac
+    case " $STEPS " in *" login "*) echo '-needs-backup-login/check$';; esac; } > "$WORK/expected"
+  python3 "$here/hack/log-secrets.py" search "$WORK/known" "$WORK/logs" "$WORK/expected" || fail "logs: a container wrote a secret into its log, or a log is missing: see the rows above"
+  log "logs: no container of the chart wrote a secret; each of the five planted ones was found"
+}
+
 # ---------------------------------------------------------------- run
 diag() {
   set +e
@@ -1242,7 +1320,9 @@ KMIP_KEY_ID=$(create_kmip_key "$NS_K")
 [ -n "$KMIP_KEY_ID" ] || fail "the KMIP server did not return a key id"
 kubectl get secret kmip-server-tls -n "$NS_K" -o jsonpath='{.data.ca\.crt}' | base64 -d > "$WORK/kmip-ca.crt"
 
-for s in $STEPS; do
+LOG_WATCH=''; RUN=$STEPS
+[ "$LOG_SEARCH" != true ] || { logs_start; trap 'kill "$LOG_WATCH" 2>/dev/null || true; [ "$ended" = yes ] || { echo "[e2e] FAIL: ended early, $passed of $(echo "$RUN" | wc -w | tr -d " ") steps passed"; diag; }' EXIT; RUN="$STEPS logs"; }
+for s in $RUN; do
   planned=$((planned + 1)); log "==== $s"
   set +e; ( set -e; "step_$s" ); rc=$?; set -e
   if [ "$rc" -eq 0 ]; then passed=$((passed + 1)); log "PASS $s"; else echo "[e2e] STEP FAILED: $s"; diag; fi

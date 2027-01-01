@@ -116,3 +116,8 @@ tests:
     set: {alerts.enabled: true, unseal.mode: gcpckms}
     asserts:
       - hasDocuments: {count: 2}
+  - it: all four ask for a person, not for an automatic analysis
+    set: {alerts.enabled: true, backup: {enabled: true, s3: {host: h, bucket: b, uri: "s3://b/", credentialsSecretName: s}}}
+    asserts:
+      - hasDocuments: {count: 4}
+      - equal: {path: 'metadata.labels["observability.krateo.io/analysis"]', value: human}

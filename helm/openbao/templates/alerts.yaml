@@ -12,12 +12,14 @@ holds one run of the status Job. Another schedule would leave windows empty or p
 {{- $line := printf "hasAllTokens(lower(Body), ['openbao', 'status']) AND JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = ''" .Release.Namespace }}
 {{- /* A bad line in each of two windows in a row: problem or unknown, one of each counts. A retried pod is in the same window. */ -}}
 {{- $bad := printf "%s AND JSONExtractString(Body, 'status') IN ('problem', 'unknown')" $line }}
+{{- /* The label on every Alert: a person looks into it, no model gets the key store's log lines. Fixed on purpose, it is no value. */ -}}
 apiVersion: observability.krateo.io/v1alpha1
 kind: Alert
 metadata:
   name: {{ include "openbao.fullname" . }}-sealed
   namespace: {{ .Release.Namespace }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+    observability.krateo.io/analysis: "human"
 spec:
   displayName: "Key store sealed or unreachable"
   severity: Critical
@@ -37,6 +39,7 @@ metadata:
   name: {{ include "openbao.fullname" . }}-status-silent
   namespace: {{ .Release.Namespace }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+    observability.krateo.io/analysis: "human"
 spec:
   displayName: "Key store state not reported"
   severity: High
@@ -59,6 +62,7 @@ metadata:
   name: {{ include "openbao.fullname" . }}-backup-old
   namespace: {{ .Release.Namespace }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+    observability.krateo.io/analysis: "human"
 spec:
   displayName: "Key store backup too old or missing"
   severity: High
@@ -79,6 +83,7 @@ metadata:
   name: {{ include "openbao.fullname" . }}-certificate
   namespace: {{ .Release.Namespace }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+    observability.krateo.io/analysis: "human"
 spec:
   displayName: "Key store client certificate expires soon"
   severity: High
