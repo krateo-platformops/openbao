@@ -1,0 +1,101 @@
+suite: the login of the backup bucket, copied from another namespace
+release: {name: openbao, namespace: keystore}
+templates: [templates/backup-login.yaml, templates/backup-login-check.yaml, templates/backup-cronjob.yaml, templates/configmap.yaml]
+values: [../ci/values-kmip-csr-cert.yaml]
+set:
+  backup: {enabled: true, s3: {host: s3.example.internal, bucket: b, uri: "s3://b/store/", requireLogin: true, login: {enabled: true, source: {namespace: logins, secretName: bucket-login}}}}
+tests:
+  - it: makes a ServiceAccount, a store and a copy, all in the release namespace, and no right
+    template: templates/backup-login.yaml
+    asserts:
+      - hasDocuments: {count: 3}
+      - equal: {path: metadata.namespace, value: keystore}
+      - equal: {path: metadata.name, value: openbao-backup-login}
+      - isKind: {of: ServiceAccount}
+        documentIndex: 0
+      - isKind: {of: SecretStore}
+        documentIndex: 1
+      - equal: {path: spec.provider.kubernetes.remoteNamespace, value: logins}
+        documentIndex: 1
+      - equal: {path: spec.provider.kubernetes.auth.serviceAccount, value: {name: openbao-backup-login}}
+        documentIndex: 1
+      - isKind: {of: ExternalSecret}
+        documentIndex: 2
+      - equal: {path: spec.secretStoreRef, value: {kind: SecretStore, name: openbao-backup-login}}
+        documentIndex: 2
+      - equal: {path: spec.target, value: {name: openbao-backup-login, creationPolicy: Owner, deletionPolicy: Retain}}
+        documentIndex: 2
+      - equal: {path: 'spec.data[0]', value: {secretKey: AWS_ACCESS_KEY_ID, remoteRef: {key: bucket-login, property: AWS_ACCESS_KEY_ID}}}
+        documentIndex: 2
+      - equal: {path: 'spec.data[1]', value: {secretKey: AWS_SECRET_ACCESS_KEY, remoteRef: {key: bucket-login, property: AWS_SECRET_ACCESS_KEY}}}
+        documentIndex: 2
+      - equal: {path: spec.refreshInterval, value: 1h}
+        documentIndex: 2
+  - it: the key names of the source and the interval are values
+    template: templates/backup-login.yaml
+    set: {backup.s3.login.source.accessKeyIdKey: user, backup.s3.login.source.secretAccessKeyKey: pass, backup.s3.login.refreshInterval: 5m}
+    documentIndex: 2
+    asserts:
+      - equal: {path: 'spec.data[0].remoteRef.property', value: user}
+      - equal: {path: 'spec.data[1].remoteRef.property', value: pass}
+      - equal: {path: spec.refreshInterval, value: 5m}
+  - it: the backup uses the copied Secret
+    template: templates/backup-cronjob.yaml
+    documentIndex: 1
+    asserts:
+      - contains: {path: 'spec.jobTemplate.spec.template.spec.containers[0].env', content: {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: openbao-backup-login, key: AWS_SECRET_ACCESS_KEY}}}}
+  - it: is there in the first phase already, where nothing is checked yet
+    values: [../ci/values-kmip-csr.yaml]
+    set: {unseal.kmip.csr.certificate: ""}
+    asserts:
+      - hasDocuments: {count: 3}
+        template: templates/backup-login.yaml
+      - hasDocuments: {count: 0}
+        template: templates/backup-login-check.yaml
+      - hasDocuments: {count: 0}
+        template: templates/backup-cronjob.yaml
+  - it: the check runs first, without a token, and sees only the Secret and the mark
+    template: templates/backup-login-check.yaml
+    asserts:
+      - hasDocuments: {count: 1}
+      - equal: {path: 'metadata.annotations["helm.sh/hook"]', value: "pre-install,pre-upgrade"}
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - notExists: {path: spec.template.spec.serviceAccountName}
+      - equal: {path: 'spec.template.spec.volumes[0]', value: {name: login, secret: {secretName: openbao-backup-login, optional: true}}}
+      - equal: {path: 'spec.template.spec.volumes[1]', value: {name: mark, configMap: {name: openbao-initialised, optional: true}}}
+      - contains: {path: 'spec.template.spec.containers[0].env', content: {name: SOURCE, value: bucket-login in namespace logins}}
+  - it: the check works with a Secret that is there already
+    template: templates/backup-login-check.yaml
+    set: {backup.s3.login.enabled: false, backup.s3.credentialsSecretName: mine}
+    asserts:
+      - equal: {path: 'spec.template.spec.volumes[0].secret.secretName', value: mine}
+      - notContains: {path: 'spec.template.spec.containers[0].env', content: {name: SOURCE}, any: true}
+  - it: without requireLogin nothing is checked
+    template: templates/backup-login-check.yaml
+    set: {backup.s3.requireLogin: false}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: nothing of it without backups
+    set: {backup.enabled: false}
+    asserts:
+      - hasDocuments: {count: 0}
+        template: templates/backup-login.yaml
+      - hasDocuments: {count: 0}
+        template: templates/backup-login-check.yaml
+  - it: two sources of the login are refused
+    template: templates/configmap.yaml
+    set: {backup.s3.credentialsSecretName: mine}
+    asserts: [{failedTemplate: {errorPattern: "set credentialsSecretName OR login.enabled, not both"}}]
+  - it: two sources are refused in the first phase too
+    template: templates/backup-login.yaml
+    values: [../ci/values-kmip-csr.yaml]
+    set: {unseal.kmip.csr.certificate: "", backup.s3.credentialsSecretName: mine}
+    asserts: [{failedTemplate: {errorPattern: "set credentialsSecretName OR login.enabled, not both"}}]
+  - it: a source without a name is refused
+    template: templates/configmap.yaml
+    set: {backup.s3.login.source.secretName: ""}
+    asserts: [{failedTemplate: {errorPattern: "needs backup.s3.login.source.namespace and source.secretName"}}]
+  - it: a required login needs a Secret to wait for
+    template: templates/configmap.yaml
+    set: {backup.s3.login.enabled: false, backup.s3.ambientIdentity: true}
+    asserts: [{failedTemplate: {errorPattern: "requireLogin waits for a Secret"}}]

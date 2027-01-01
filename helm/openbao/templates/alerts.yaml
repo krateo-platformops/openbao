@@ -1,39 +1,98 @@
-{{- if and .Values.alerts.enabled .Values.status.enabled (not (include "openbao.csrOnly" .)) }}
-{{- /* Reads the status Job's line. The state is a gate in the where: the two newest runs of this namespace within a day both
-say problem or unknown (one of each counts). A run is a 5 minute window, so a retried pod is not a second run. */ -}}
-{{- $where := printf "(SELECT countIf(s IN ('problem', 'unknown')) FROM (SELECT argMax(JSONExtractString(Body, 'status'), Timestamp) AS s FROM otel_logs WHERE hasAllTokens(lower(Body), ['openbao', 'status']) AND JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = '' AND Timestamp >= now() - INTERVAL 86400 SECOND GROUP BY toStartOfFiveMinutes(Timestamp) ORDER BY toStartOfFiveMinutes(Timestamp) DESC LIMIT 2)) = 2" .Release.Namespace }}
+{{- if .Values.alerts.enabled }}
+{{- /* Every `where` is a plain condition on ONE log line, without a query of its own: an alert provider may accept nothing else from
+an Alert outside its own namespace. So the time is counted in windows, interval x consecutiveWindows, and a window of 5 minutes
+holds one run of the status Job. Another schedule would leave windows empty or put two runs into one, therefore it is refused. */ -}}
+{{- if not .Values.status.enabled -}}
+{{- fail "alerts.enabled is true, but status.enabled is false: the Alerts read the line the status job prints every 5 minutes. Set status.enabled to true, or alerts.enabled to false" -}}
+{{- end -}}
+{{- if ne (toString .Values.status.schedule) "*/5 * * * *" -}}
+{{- fail (printf "alerts.enabled is true, but status.schedule is %q: the Alerts count the status job's runs in windows of 5 minutes and would stay quiet or fire wrongly with another schedule. Set status.schedule to \"*/5 * * * *\", or alerts.enabled to false" (toString .Values.status.schedule)) -}}
+{{- end -}}
+{{- if not (include "openbao.csrOnly" .) }}
+{{- $line := printf "hasAllTokens(lower(Body), ['openbao', 'status']) AND JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = ''" .Release.Namespace }}
+{{- /* A bad line in each of two windows in a row: problem or unknown, one of each counts. A retried pod is in the same window. */ -}}
+{{- $bad := printf "%s AND JSONExtractString(Body, 'status') IN ('problem', 'unknown')" $line }}
+{{- /* The label on every Alert: a person looks into it, no model gets the key store's log lines. Fixed on purpose, it is no value. */ -}}
 apiVersion: observability.krateo.io/v1alpha1
 kind: Alert
 metadata:
   name: {{ include "openbao.fullname" . }}-sealed
   namespace: {{ .Release.Namespace }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+    observability.krateo.io/analysis: "human"
 spec:
   displayName: "Key store sealed or unreachable"
   severity: Critical
-  where: {{ $where | quote }}
+  where: {{ $bad | quote }}
   threshold: 1
   thresholdType: above
-  interval: 15m
-  description: "Two runs of the status job in a row, for about 10 minutes: at least one server of the key store is sealed or does not answer, or the job could not find out. The last status lines name the cause (README)."
+  interval: 5m
+  consecutiveWindows: 2
+  description: "Two runs of the status job in a row, for about 10 minutes: at least one server of the key store is sealed or does not answer, or the job could not find out. The status lines this Alert counts name the cause (README)."
 {{- if .Values.alerts.silentEnabled }}
 ---
-{{- /* The same line, the other way round: no news is not good news. The where is a gate on "a line came recently", so every
-row of the window counts while it holds and none does without one: below 1 fires, also when there never was a line. */ -}}
-{{- $fresh := printf "(SELECT count() FROM otel_logs WHERE hasAllTokens(lower(Body), ['openbao', 'status']) AND JSONExtractString(Body, 'msg') = 'openbao status' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = '' AND Timestamp >= now() - INTERVAL %d SECOND) > 0" .Release.Namespace (int .Values.alerts.silentAfterSeconds) }}
+{{- /* The same line, the other way round: no news is not good news. A window without any status line fires, also when there never was one. */ -}}
+{{- $minutes := div (int .Values.alerts.silentAfterSeconds) 60 }}
 apiVersion: observability.krateo.io/v1alpha1
 kind: Alert
 metadata:
   name: {{ include "openbao.fullname" . }}-status-silent
   namespace: {{ .Release.Namespace }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+    observability.krateo.io/analysis: "human"
 spec:
   displayName: "Key store state not reported"
   severity: High
-  where: {{ $fresh | quote }}
+  where: {{ $line | quote }}
   threshold: 1
   thresholdType: below
-  interval: 15m
-  description: {{ printf "No status line of the key store has arrived for %d seconds, or none ever: the status job does not run or its logs do not arrive, so nobody knows whether the store is sealed." (int .Values.alerts.silentAfterSeconds) | quote }}
+  interval: {{ if eq (int $minutes) 60 }}1h{{ else }}{{ $minutes }}m{{ end }}
+  description: {{ printf "No status line of the key store in a whole window of %d minutes, or none ever: the status job does not run or its logs do not arrive, so nobody knows whether the store is sealed." (int $minutes) | quote }}
+{{- end }}
+{{- if .Values.backup.enabled }}
+---
+{{- /* last_backup in the same line: a UTC time, never, or unknown. With never the age of the CronJob counts, so a new
+installation is quiet until its first backup is overdue. Whatever is not a time counts as too old, so "could not
+read it" is never taken for a good backup. Two windows in a row, like the first Alert. Lines without the field (written before
+backups were on) are left out. */ -}}
+{{- $old := printf "%s AND JSONHas(Body, 'last_backup') AND ifNull(parseDateTimeBestEffortOrNull(JSONExtractString(Body, if(JSONExtractString(Body, 'last_backup') = 'never', 'backup_cronjob_created', 'last_backup'))), toDateTime(0)) < now() - INTERVAL %d SECOND" $line (int .Values.alerts.backupMaxAgeSeconds) }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "openbao.fullname" . }}-backup-old
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+    observability.krateo.io/analysis: "human"
+spec:
+  displayName: "Key store backup too old or missing"
+  severity: High
+  where: {{ $old | quote }}
+  threshold: 1
+  thresholdType: above
+  interval: 5m
+  consecutiveWindows: 2
+  description: {{ printf "Two runs of the status job in a row: the last successful backup of the key store is more than %d seconds old, or there is still none that long after the backup was set up, or the job could not find out. last_backup in the last status lines says which; the cause is in the log of the newest Job of the CronJob %s-snapshot (README)." (int .Values.alerts.backupMaxAgeSeconds) (include "openbao.fullname" .) | quote }}
+{{- end }}
+{{- if eq .Values.unseal.mode "kmip" }}
+---
+{{- /* A line of its own, printed by the same job after the status line: how long the client certificate for the key service is valid. */ -}}
+{{- $cert := printf "hasAllTokens(lower(Body), ['openbao', 'certificate']) AND JSONExtractString(Body, 'msg') = 'openbao client certificate' AND JSONExtractString(Body, 'level') = 'WARN' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = ''" .Release.Namespace }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "openbao.fullname" . }}-certificate
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+    observability.krateo.io/analysis: "human"
+spec:
+  displayName: "Key store client certificate expires soon"
+  severity: High
+  where: {{ $cert | quote }}
+  threshold: 1
+  thresholdType: above
+  interval: 5m
+  consecutiveWindows: 2
+  description: {{ printf "The certificate the key store shows to its key service has fewer than %d days left, has expired or could not be read; days_left in the newest line says which. If nobody renews it, running servers stay open after the expiry, but a server that restarts stays closed, and with all of them restarted the key store is closed. This clears only when a renewed certificate is installed; how: README, 'Renew the client certificate'." (int .Values.unseal.kmip.clientCertificate.warnDays) | quote }}
+{{- end }}
 {{- end }}
 {{- end }}

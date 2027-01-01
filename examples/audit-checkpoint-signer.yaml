@@ -19,6 +19,7 @@ auth:
 # Both ServiceAccounts are created by krateo-audit-worm (<name>-seal and <name>-verify); give the namespace it runs in.
 # podLabels admits only these pods, not their whole namespace. All consumers of a namespace need them, so leave them out if
 # krateo-audit-worm shares this release's namespace while conformanceProbe.enabled is true.
+# krateo-audit-worm 0.2.12 or later: up to 0.2.11 the full verification has the label krateo-audit-worm-verify-full and would not get in.
 consumers:
   - name: audit-seal                             # auth.sealRole: consumer-audit-seal
     serviceAccount: krateo-audit-worm-seal

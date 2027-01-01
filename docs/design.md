@@ -85,7 +85,7 @@ that is why the old certificate must remain valid until the rollout has finished
 *Expiry visibility.* In mode `kmip` the status Job mounts only the certificate key of the client Secret (`certKey`, the private
 key is not projected into that pod), writes `kmipClientCertNotAfter` and `kmipClientCertDaysLeft` into the status
 ConfigMap, and then **fails the Job** when fewer than `unseal.kmip.clientCertificate.warnDays` (default 30) days are left,
-with a message that names the expiry date. That failure shows as a failed Job and in the Job's logs; it never touches the
+with a message that names the expiry date. Before that it prints one JSON line, `"msg":"openbao client certificate"`, which the Alert `<fullname>-certificate` reads: level `WARN` from the same limit on. That failure shows as a failed Job and in the Job's logs; it never touches the
 servers, and a healthy unsealed OpenBao keeps serving. An expired certificate matters at the next restart: a pod that
 restarts cannot unseal, so renew and roll before the date. Rotation order, as above: replace the Secret (cert-manager does it
 on renewal), then restart one pod at a time and check each unseals before the next; the old certificate must stay valid
@@ -133,7 +133,9 @@ phases, so nobody has to create or see the key.
 - *Getting out when the request ConfigMap is lost* (the Secret exists, `<name>-csr` does not): the Job cannot rebuild the request from the key
   without reading the Secret, which it may not do, so it fails with that message. If nothing uses the key yet, delete the Secret `<name>` and
   run phase 1 again; if something does, restore the ConfigMap from a copy of the request you kept.
-- *Renewal*: the running release keeps its servers, so do not switch phase 1 on in it. Install a second throwaway release of the chart in
+- *Renewal for the same key*: have the published request signed again, then `helm upgrade` with the new certificate; the checksum restarts the
+  pods one at a time. Also possible after the expiry: a server that stayed closed opens with it.
+- *Renewal with a new key*: the running release keeps its servers, so do not switch phase 1 on in it. Install a second throwaway release of the chart in
   the same namespace with `csr.enabled`, a **new** `clientSecretRef.name` and nothing else (phase 1 renders no server), sign its request,
   then `helm upgrade` the real release with the new name and certificate; the pods read the files at start, so roll them one at a time as
   in the rotation above. Then `helm uninstall` the throwaway release (the Secret and ConfigMap it created are not part of it).
@@ -153,7 +155,7 @@ credential-looking setting that is really a file path is expressed with `secretF
 platform gives the pod. It is now refused at render unless one of these is set: `gcpckms` `gcpServiceAccount` or
 `credentialsSecretRef.name`; `awskms` `roleArn` or `credentialsSecretRef.name`; `azurekeyvault` `clientId` or
 `clientSecretRef.name`; or, to choose the platform identity deliberately, `ambientIdentity: true` on that mode. The S3
-backup follows the same rule through `backup.s3.credentialsSecretName`, `backup.serviceAccountAnnotations` or
+backup follows the same rule through `backup.s3.credentialsSecretName`, `backup.s3.login`, `backup.serviceAccountAnnotations` or
 `backup.s3.ambientIdentity: true`.
 
 ## What is hosting specific, and what is not
@@ -300,8 +302,8 @@ initialised cannot decide whether it may be cleared: a store can be initialised 
 way), and a complete one killed before its mark looks like a half-made one to every outside observer. So nothing is cleared
 automatically. The last request of the stanza creates the role `mark`; the post-install Job signs in with it, which proves the stanza
 ran to the end, and only then writes the mark and waits for the peers to become voters. An interrupted store is reported at
-install time, in words, and its repair is documented in the README. An unconditional advice to delete volumes is given only on an install
-with no mark and no output of a manual initialisation; an upgrade never passes unless the sign-in works or the operator has confirmed
+install time, in words, and its repair is documented in the README. The Job names the restore from a backup first and never advises
+to delete volumes without the condition that nothing has ever been signed or stored with the store; with a mark it advises against it. An upgrade never passes unless the sign-in works or the operator has confirmed
 a manual initialisation in the mark.
 
 The administration role is the only standing way to act on the store. Its policy cannot sign and has no KV path, yet it can write
@@ -375,6 +377,7 @@ The CronJob `<release>-status` (every 5 minutes by default) writes the ConfigMap
 | `raftPeers` | members of the raft configuration (needs the `status` role; `unknown` before bootstrap) |
 | `transitKeys` | comma-separated key names |
 | `kmipClientCertNotAfter`, `kmipClientCertDaysLeft` | mode `kmip` only: when the client certificate expires and whole days left (`-1` expired, `unknown` unreadable), read from the certificate file only |
+| `lastBackup` | only with `backup.enabled`: UTC time of the last successful backup, `never`, or `unknown` if it could not be read |
 | `kmsPluginReady` | `disabled`; `unmanaged` for static pods (not observable from here); `true`/`false` for the DaemonSet |
 | `updatedAt` | UTC timestamp |
 
@@ -444,10 +447,35 @@ the KMIP port to any destination (give it cidrs or namespaces to narrow it), and
 
 `backup.enabled` (default `false`) runs a CronJob using the upstream `openbao-snapshot-agent` image: it logs in with Kubernetes auth
 (role `snapshot`, created at init, read-only on `sys/storage/raft/snapshot`), takes a raft snapshot, uploads it to
-the S3-compatible bucket in `backup.s3.*`, and expires old snapshots after `backup.s3.expireDays`. S3 credentials come
-from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) or from
+the S3-compatible bucket in `backup.s3.*`, and expires old snapshots after `backup.s3.expireDays`. `backup.s3.region` is the region the requests are signed for; without it the client asks the store, and a store that checks the region strictly or does not answer refuses the upload. S3 credentials come
+from `backup.s3.login` (copied from a Secret of another namespace, below), from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) or from
 workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
 seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
+
+`backup.s3.login` renders a ServiceAccount, a namespaced SecretStore and an ExternalSecret, and no Role: a right in another namespace is for its
+owner to give. `deletionPolicy: Retain` keeps a login that works when its source is unreadable. The objects are part of the first phase of
+`unseal.kmip.csr`, because `backup.s3.requireLogin` checks in a hook, before the release's own objects. That Job mounts the Secret and the
+mark of an initialised store as optional volumes, so it needs no right at all. The mark decides: a new store waits for the login, an
+initialised one never does.
+
+The status job reports when the last backup succeeded, from the CronJob's own `status.lastSuccessfulTime`: a container with kubectl
+reads it before the one that prints the line, because the OpenBao image has no kubectl. Its Role names that one CronJob (`get`,
+by name). Every answer that is not a time of that CronJob is `unknown`, and the Alert treats `unknown` like a backup that
+is too old. With `never` it goes by the age of the CronJob, so a new installation raises nothing before its first backup is overdue. The state of the servers in the same line does not depend on it. The reclaim policy of the volumes is not reported: reading it needs a
+cluster-wide right on PersistentVolumes, too much for this job.
+
+The Alerts are plain conditions on one status line and contain no query: an alert provider may accept only that from an Alert outside its own
+namespace, and the rows an Alert shows are then the lines it is about. "Two runs in a row" is therefore two windows of 5 minutes in a row, each
+with a bad line, and "no line" is one empty window. This holds only while the job runs every 5 minutes, so the chart refuses another
+`status.schedule`, and a switched-off status job, as long as `alerts.enabled` is true.
+
+`storage.protectFromDeletion` is an admission policy and not a finalizer or an RBAC rule: it holds for every caller, also for
+the one who may do everything in the namespace, and it does not leave objects that hang in deletion. Names are
+compared exactly and the policy matches the release namespace by the label Kubernetes sets itself.
+
+**An older version of a backup.** In a bucket that keeps versions, a backup that was overwritten can be fetched by whoever may read versions (often
+only the bucket's owner): find it with `aws s3api list-object-versions --bucket <bucket> --prefix <path>`, then
+`aws s3api get-object --bucket <bucket> --key <key> --version-id <id> s.snap`, and restore that file as below.
 
 **Putting a snapshot file into a pod.** Copy it with `kubectl cp`, compare it on both sides, and only then restore, on the
 **active** pod (a standby answers `307 Temporary Redirect` and nothing is restored):
@@ -548,5 +576,6 @@ refuses the key, while it is away, and in mode `shamir`, and pod 0 while another
 format accepted by `-pgp-keys` and that the kubectl image has a shell.
 
 Until that gate has run green once, treat the chart as unproven on a cluster. Still outside it: the cloud seals
-(`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, which need real KMS/HSM access and the `openbao-plugins` images), backup to S3, and the
-KMS plugin.
+(`gcpckms`, `awskms`, `azurekeyvault`, `pkcs11`, which need real KMS/HSM access and the `openbao-plugins` images) and the KMS plugin.
+The steps `backup`, `stopped`, `retained` and `phaseone` of the second script (backup to a test S3 server, a backup that stops, kept volumes, back to the
+first phase of the certificate request) run only on request: `STEPS="selfinit phaseone backup stopped retained" hack/e2e-rollout.sh`. They need docker for the Alert check.

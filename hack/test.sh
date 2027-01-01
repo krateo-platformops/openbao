@@ -8,7 +8,14 @@ out=$(mktemp -d)
 fixtures="shamir gcpckms awskms azurekeyvault pkcs11 transit kmip kmip-csr kmip-csr-cert selfinit selfinit-csr custom full"
 
 echo "== helm lint (every fixture)"
-for f in $fixtures; do helm lint "$c" -f "$c/ci/values-$f.yaml" </dev/null | grep -E 'ERROR|chart\(s\)'; done
+for f in $fixtures; do
+  # not straight into grep: the exit status of helm would be lost in the pipe
+  rc=0; helm lint "$c" -f "$c/ci/values-$f.yaml" > "$out/lint" 2>&1 </dev/null || rc=$?
+  grep -E 'ERROR|chart\(s\)' "$out/lint" || true
+  [ "$rc" -eq 0 ] || { echo "FAIL: helm lint with values-$f.yaml"; exit 1; }
+done
+cp -R "$c" "$out/broken"; sed -i.bak 's/^version: .*/version: not-a-version/' "$out/broken/Chart.yaml"
+if helm lint "$out/broken" -f "$c/ci/values-shamir.yaml" </dev/null >/dev/null 2>&1; then echo "FAIL control: helm lint accepts a broken chart"; exit 1; fi
 
 echo "== helm template (every fixture)"
 for f in $fixtures; do helm template openbao "$c" -n krateo-system -f "$c/ci/values-$f.yaml" > "$out/$f.yaml" </dev/null; echo "$f: $(grep -c '^kind:' "$out/$f.yaml") objects"; done
@@ -46,11 +53,17 @@ sh "$here/hack/test-audit-example.sh"
 echo "== when pod 0 may initialise, waits, joins or refuses"
 sh "$here/hack/test-selfinit-start.sh"
 
+echo "== what the mark Job advises when the self-initialisation did not complete"
+sh "$here/hack/test-mark.sh"
+
 echo "== KMIP certificate request scripts"
 sh "$here/hack/test-csr.sh"
 
 echo "== status line in every state"
 sh "$here/hack/test-status.sh"
+
+echo "== the login of the backup bucket: when a new store waits for it"
+sh "$here/hack/test-backup-login.sh"
 
 echo "== KMIP client certificate expiry check"
 sh "$here/hack/test-certcheck.sh"

@@ -76,6 +76,13 @@ rules:
   - apiGroups: [apps]
     resources: [daemonsets]
     verbs: [get]
+  {{- if .Values.backup.enabled }}
+  # the time of the last successful backup, for the status line
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    resourceNames: [{{ printf "%s-snapshot" $fn | quote }}]
+    verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

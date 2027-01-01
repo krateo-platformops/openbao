@@ -38,6 +38,10 @@ storage:
   size: 10Gi
   storageClassName: ""        # empty: the cluster default class
   accessMode: ReadWriteOnce
+  # true: an admission policy refuses to delete the volume claims of this release and its namespace. It is cluster-scoped and
+  # stays on purpose after `helm uninstall` and after switching this off; an administrator removes it by hand (README,
+  # "Keeping the volumes"). It does not replace a storage class with reclaimPolicy Retain, nor backups.
+  protectFromDeletion: false
 
 resources:
   requests: {cpu: 250m, memory: 256Mi}
@@ -273,13 +277,17 @@ status:
 
 # An Alert on the status Job's log line (JSON, msg "openbao status"): a server pod sealed or unreachable, or a state the
 # Job could not find out. Needs the Alert CRD of krateo-observability (observability.krateo.io) and the pod logs in its log
-# store. Off by default.
+# store. Off by default. On, it needs status.enabled and status.schedule "*/5 * * * *"; the chart refuses anything else.
 alerts:
   enabled: false
-  # A second Alert fires when no status line has come for this long, or none at all (the job runs every 5 minutes).
+  # A second Alert fires when no status line has come in a whole window of this length, or none at all: 900, 1800 or 3600. The
+  # windows follow the clock, so it fires between one and two such lengths after the last line, plus a few minutes.
   # Where the container logs are not collected, leave alerts.enabled off: this one would fire permanently there.
   silentEnabled: true
-  silentAfterSeconds: 1200
+  silentAfterSeconds: 900
+  # With backup.enabled a third Alert fires when the last successful backup is older than this, when there is still none this long
+  # after the backup CronJob was created, or when the job could not find out. Keep it a bit above twice the interval of backup.schedule (default: 13 h for 6 h).
+  backupMaxAgeSeconds: 46800
 
 # helm test: sign + verify through a probe key with a probe consumer, plus a refused outsider.
 conformanceProbe:
@@ -328,11 +336,25 @@ backup:
     host: ""
     bucket: ""
     uri: ""
+    # The region requests are signed for, for example eu-west-1. Empty: the client asks the store for the bucket's region, which not
+    # every S3 compatible store answers. Set it wherever the store has a region.
+    region: ""
     expireDays: 14
     # Existing Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Empty is refused unless
     # backup.serviceAccountAnnotations is set (a role for the snapshot ServiceAccount) or ambientIdentity is true.
     credentialsSecretName: ""
     ambientIdentity: false      # true: the identity the platform gives the snapshot pod, chosen explicitly
+    # Instead of credentialsSecretName: the login is copied from one Secret of another namespace (needs the External Secrets Operator).
+    # Creates a ServiceAccount, a SecretStore and an ExternalSecret, all named <fullname>-backup-login, in the release namespace and
+    # nowhere else. The owner of the source namespace must let that ServiceAccount get this one Secret.
+    login:
+      enabled: false
+      source: {namespace: "", secretName: "", accessKeyIdKey: AWS_ACCESS_KEY_ID, secretAccessKeyKey: AWS_SECRET_ACCESS_KEY}
+      refreshInterval: 1h       # a changed login reaches the first backup after this time
+    # true: a NEW store is not made before the login's Secret is complete; the release stops and says what is missing. A store that
+    # is already initialised is never held up. Together with login.enabled only for the two phases of unseal.kmip.csr: a new
+    # store installed in one step is checked before its login can be copied, and never gets past that.
+    requireLogin: false
 
 # Optional Kubernetes KMS v2 plugin artifacts for apiserver Secret encryption on CONTROLLED clusters only (the operator
 # configures the apiserver). Unavailable on GKE/EKS/AKS control planes. The plugin is a Vault-targeted third-party

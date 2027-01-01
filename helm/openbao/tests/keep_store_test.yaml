@@ -1,0 +1,46 @@
+suite: the rule that keeps the claims and the namespace
+release: {name: openbao, namespace: krateo-system}
+templates: [templates/keep-store.yaml]
+values: [../ci/values-kmip.yaml]
+tests:
+  - it: off by default
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: refuses DELETE only, in the release namespace only, for exactly the claims of this release
+    set: {storage.protectFromDeletion: true}
+    documentIndex: 0
+    asserts:
+      - isKind: {of: ValidatingAdmissionPolicy}
+      - equal: {path: metadata.name, value: openbao-keep-store}
+      - equal: {path: spec.failurePolicy, value: Fail}
+      - equal: {path: spec.matchConstraints.namespaceSelector, value: {matchLabels: {kubernetes.io/metadata.name: krateo-system}}}
+      - equal: {path: spec.matchConstraints.resourceRules, value: [{apiGroups: [""], apiVersions: [v1], operations: [DELETE], resources: [persistentvolumeclaims, namespaces]}]}
+      - equal: {path: 'spec.validations[0].expression', value: "request.resource.resource != 'persistentvolumeclaims' || !(oldObject.metadata.name in ['data-openbao-0', 'data-openbao-1', 'data-openbao-2'])"}
+      - equal: {path: 'spec.validations[1].expression', value: "request.resource.resource != 'namespaces' || oldObject.metadata.name != 'krateo-system'"}
+  - it: the binding refuses, it does not only warn
+    set: {storage.protectFromDeletion: true}
+    documentIndex: 1
+    asserts:
+      - isKind: {of: ValidatingAdmissionPolicyBinding}
+      - equal: {path: spec, value: {policyName: openbao-keep-store, validationActions: [Deny]}}
+  - it: both stay after helm uninstall
+    set: {storage.protectFromDeletion: true}
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal: {path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep}
+  - it: follows the number of servers and the name of the release
+    set: {storage.protectFromDeletion: true, replicas: 5, fullnameOverride: keys}
+    documentIndex: 0
+    asserts:
+      - equal: {path: metadata.name, value: keys-keep-store}
+      - equal: {path: 'spec.validations[0].expression', value: "request.resource.resource != 'persistentvolumeclaims' || !(oldObject.metadata.name in ['data-keys-0', 'data-keys-1', 'data-keys-2', 'data-keys-3', 'data-keys-4'])"}
+  - it: not while only the certificate request is made
+    values: [../ci/values-kmip-csr.yaml]
+    set: {storage.protectFromDeletion: true}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: has the same name in every namespace, so that a second installation elsewhere is refused
+    release: {name: openbao, namespace: another}
+    set: {storage.protectFromDeletion: true}
+    asserts:
+      - equal: {path: metadata.name, value: openbao-keep-store}

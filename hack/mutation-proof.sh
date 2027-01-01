@@ -13,7 +13,7 @@ fail=0
 suite() { helm unittest -f "tests/$1" "$2" </dev/null >/dev/null 2>&1; }
 
 echo "== control: the unmutated chart passes every covering suite"
-for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml jobs_test.yaml ha_test.yaml selfinit_statefulset_test.yaml selfinit_csr_test.yaml; do
+for s in signing_keys_test.yaml kmip_refusals_test.yaml custom_refusals_test.yaml identity_test.yaml identity_backup_refusal_test.yaml networkpolicy_test.yaml kmip_test.yaml custom_test.yaml kmip_csr_test.yaml kmip_csr_refusals_test.yaml jobs_test.yaml ha_test.yaml selfinit_statefulset_test.yaml selfinit_csr_test.yaml alerts_test.yaml last_backup_test.yaml keep_store_test.yaml; do
   suite "$s" "$base" || { echo "FAIL control: $s"; exit 1; }
 done
 echo "ok"
@@ -57,11 +57,16 @@ mutate "custom: chart-owned env names"      custom_refusals_test.yaml $H '{{- if
 mutate "gcpckms: explicit identity"         identity_test.yaml $H '{{- if not (or $u.credentialsSecretRef.name $u.gcpServiceAccount $u.ambientIdentity) -}}' '{{- if false -}}'
 mutate "awskms: explicit identity"          identity_test.yaml $H '{{- if not (or $u.credentialsSecretRef.name $u.roleArn $u.ambientIdentity) -}}' '{{- if false -}}'
 mutate "azurekeyvault: explicit identity"   identity_test.yaml $H '{{- if not (or $u.clientSecretRef.name $u.clientId $u.ambientIdentity) -}}' '{{- if false -}}'
-mutate "backup: explicit identity"          identity_backup_refusal_test.yaml $H '{{- if not (or $s3.credentialsSecretName .Values.backup.serviceAccountAnnotations $s3.ambientIdentity) -}}' '{{- if false -}}'
+mutate "backup: explicit identity"          identity_backup_refusal_test.yaml $H '{{- if not (or $s3.credentialsSecretName $s3.login.enabled .Values.backup.serviceAccountAnnotations $s3.ambientIdentity) -}}' '{{- if false -}}'
 mutate "gcpckms: a credential counts"       identity_test.yaml $H '(or $u.credentialsSecretRef.name $u.gcpServiceAccount $u.ambientIdentity)' '(or $u.gcpServiceAccount $u.ambientIdentity)'
 mutate "egress: policy type follows the switch" networkpolicy_test.yaml templates/networkpolicy.yaml 'policyTypes: [Ingress{{ if .Values.networkPolicy.egress.enabled }}, Egress{{ end }}]' 'policyTypes: [Ingress]'
 mutate "egress: KMIP port from the endpoint" networkpolicy_test.yaml templates/networkpolicy.yaml '(regexFind ":[0-9]+$" .Values.unseal.kmip.endpoint)' '(regexFind ":5696$" .Values.unseal.kmip.endpoint)'
 mutate "break glass: generate-root is off by default" signing_keys_test.yaml templates/configmap.yaml '{{- if .Values.listener.unauthedGenerateRoot }}' '{{- if true }}'
+mutate "schema: the global values are taken" schema_test.yaml values.schema.json '    "global": {' '    "globals": {'
+mutate "schema: closed next to the global values" schema_test.yaml values.schema.json '  "title": "openbao chart values",
+  "type": "object",
+  "additionalProperties": false,' '  "title": "openbao chart values",
+  "type": "object",'
 mutate "consumer podLabels: dropped from the rule" signing_keys_test.yaml templates/networkpolicy.yaml '{{- if and .ns .podLabels }}' '{{- if false }}'
 mutate "consumer podLabels: labelled namespace stays closed" signing_keys_test.yaml templates/networkpolicy.yaml '{{- if and .ns (not .podLabels) }}' '{{- if .ns }}'
 mutate "consumer podLabels: mixed namespace refused" signing_keys_test.yaml $H '{{- if hasKey $unl $ns -}}' '{{- if false -}}'
@@ -136,6 +141,37 @@ mutate "ready: a sealed server keeps its name" ha_test.yaml templates/services.y
 mutate "budget: a sealed server may be evicted" ha_test.yaml templates/pdb.yaml 'unhealthyPodEvictionPolicy: AlwaysAllow' 'unhealthyPodEvictionPolicy: IfHealthyBudget'
 mutate "selfInit and csr: phase 1 writes no mark" selfinit_csr_test.yaml templates/mark-job.yaml '{{- if not (include "openbao.csrOnly" .) }}' '{{- if true }}'
 
+# the last backup, and the rule that keeps the store
+K=keep_store_test.yaml; KT=templates/keep-store.yaml; LB=last_backup_test.yaml
+mutate "backup: an unreadable time is too old" alerts_test.yaml templates/alerts.yaml "'last_backup'))), toDateTime(0)) <" "'last_backup'))), now()) <"
+mutate "backup: never counts from the CronJob" alerts_test.yaml templates/alerts.yaml "= 'never', 'backup_cronjob_created'" "= 'never', 'last_backup'"
+mutate "backup: the age is the value's"      alerts_test.yaml templates/alerts.yaml 'SECOND" $line (int .Values.alerts.backupMaxAgeSeconds)' 'SECOND" $line 46800'
+mutate "alerts: the status job must be on"   alerts_test.yaml templates/alerts.yaml '{{- if not .Values.status.enabled -}}' '{{- if false -}}'
+mutate "alerts: another schedule is refused" alerts_test.yaml templates/alerts.yaml '{{- if ne (toString .Values.status.schedule) "*/5 * * * *" -}}' '{{- if false -}}'
+mutate "alerts: a certificate that is fine"  alerts_test.yaml templates/alerts.yaml "= 'openbao client certificate' AND JSONExtractString(Body, 'level') = 'WARN'" "= 'openbao client certificate'"
+mutate "login: no second source"             backup_login_test.yaml templates/_helpers.tpl '{{- if $s3.credentialsSecretName -}}{{ fail "backup.s3: set' '{{- if false -}}{{ fail "backup.s3: set'
+mutate "login: the check is before the store" backup_login_test.yaml templates/backup-login-check.yaml 'pre-install,pre-upgrade' 'post-install,post-upgrade'
+mutate "alerts: the window is the value's"   alerts_test.yaml templates/alerts.yaml 'div (int .Values.alerts.silentAfterSeconds) 60' 'div 900 60'
+mutate "backup: the right names one CronJob" $LB templates/rbac.yaml 'resourceNames: [{{ printf "%s-snapshot" $fn | quote }}]' 'resourceNames: []'
+mutate "backup: no right without backups"    $LB templates/rbac.yaml '{{- if .Values.backup.enabled }}
+  # the time' '{{- if true }}
+  # the time'
+mutate "keep: off by default"                $K $KT 'and .Values.storage.protectFromDeletion' 'and true'
+mutate "keep: one namespace only"            $K $KT 'matchLabels: {"kubernetes.io/metadata.name": {{ $ns | quote }}}' 'matchLabels: {}'
+mutate "keep: every server's claim"          $K $KT 'until (int .Values.replicas)' 'until 3'
+mutate "keep: the namespace too"             $K $KT 'resources: ["persistentvolumeclaims", "namespaces"]' 'resources: ["persistentvolumeclaims"]'
+mutate "keep: one name in every namespace"   $K $KT 'printf "%s-keep-store" $fn' 'printf "%s-%s-keep-store" $fn $ns'
+mutate "keep: the policy stays"              $K $KT '    helm.sh/resource-policy: keep
+spec:
+  failurePolicy' '    helm.sh/resource-policy: delete
+spec:
+  failurePolicy'
+mutate "keep: the binding stays"             $K $KT '    helm.sh/resource-policy: keep
+spec:
+  policyName' '    helm.sh/resource-policy: delete
+spec:
+  policyName'
+
 # the scripts: hack/test-csr.sh must fail when a rule of a script is disabled
 csr_scripts="$here/helm/openbao/files/csr"
 sh "$here/hack/test-csr.sh" >/dev/null 2>&1 || { echo "FAIL control: test-csr.sh"; exit 1; }
@@ -158,6 +194,31 @@ csr_mutate "csr script: private key is refused"    verify.sh '*"PRIVATE KEY"*)' 
 csr_mutate "csr script: an existing Secret is kept" publish.sh 'if grep -q "(AlreadyExists)" "$err"; then' 'if false; then'
 csr_mutate "csr script: the key file is removed"   publish.sh '  rm -f "$W/key.pem"
   kubectl create configmap' '  kubectl create configmap'
+
+# the check for the backup login
+sh "$here/hack/test-backup-login.sh" >/dev/null 2>&1 || { echo "FAIL control: test-backup-login.sh"; exit 1; }
+login_mutate() {
+  m="$work/login.sh"
+  OLD=$2 NEW=$3 python3 - "$here/helm/openbao/files/backup-login.sh" "$m" <<'PY' || { echo "FAIL $1: mutation did not apply exactly once"; fail=1; return 0; }
+import os, sys
+s = open(sys.argv[1]).read()
+old, new = os.environ["OLD"], os.environ["NEW"]
+if s.count(old) != 1:
+    sys.exit(1)
+open(sys.argv[2], "w").write(s.replace(old, new))
+PY
+  if BACKUP_LOGIN="$m" sh "$here/hack/test-backup-login.sh" >/dev/null 2>&1; then echo "FAIL $1: test-backup-login.sh still passes"; fail=1; else echo "killed: $1"; fi
+}
+login_mutate "login: an empty value is missing" '[ -s "$LOGIN_DIR/$k" ]' '[ -e "$LOGIN_DIR/$k" ]'
+login_mutate "login: a running store goes on"   '[ -n "$(ls "$MARK_DIR" 2>/dev/null)" ]' 'false'
+login_mutate "login: a new store waits"         'exit 1' 'exit 0'
+
+# the time of the last backup: with this option kubectl does not reach the cluster from a pod, so the time would always be unknown
+sh "$here/hack/test-status.sh" >/dev/null 2>&1 || { echo "FAIL control: test-status.sh"; exit 1; }
+sed 's/get cronjob "$CRONJOB"/& --request-timeout=10s/' "$here/helm/openbao/files/last-backup.sh" > "$work/last.sh"
+if cmp -s "$work/last.sh" "$here/helm/openbao/files/last-backup.sh"; then echo "FAIL last backup: mutation did not apply"; fail=1
+elif LAST_BACKUP="$work/last.sh" sh "$here/hack/test-status.sh" >/dev/null 2>&1; then echo "FAIL last backup: test-status.sh still passes"; fail=1
+else echo "killed: last backup: asks the cluster, not localhost"; fi
 
 # the expiry check itself: disabling the threshold, or reading the wrong value, must fail hack/test-certcheck.sh
 control_lib="$here/helm/openbao/files/kmip-cert.sh"

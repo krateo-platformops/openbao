@@ -32,3 +32,11 @@ kmip_cert_verdict() {
   fi
   return 0
 }
+
+# kmip_cert_line WARN_DAYS: one JSON line for a log-based alert, level WARN exactly when kmip_cert_verdict fails. days_left is null
+# when the certificate could not be read. Its msg is not the one of the status line, so the two are never counted together.
+kmip_cert_line() {
+  _level=INFO; kmip_cert_verdict "$1" >/dev/null || _level=WARN
+  _days=$CERT_DAYS_LEFT; [ "$_days" != unknown ] || _days=null
+  printf '{"time":"%s","level":"%s","msg":"openbao client certificate","days_left":%s,"warn_days":%s,"not_after":"%s"}\n' "$(date -u +%FT%TZ)" "$_level" "$_days" "$1" "$CERT_NOT_AFTER"
+}

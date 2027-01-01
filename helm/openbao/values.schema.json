@@ -8,6 +8,11 @@
     "unseal"
   ],
   "properties": {
+    "global": {
+      "type": "object",
+      "title": "Values a parent chart or a controller hands to every chart; not used here",
+      "additionalProperties": true
+    },
     "fullnameOverride": {
       "type": "string",
       "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
@@ -137,6 +142,9 @@
             "ReadWriteOnce",
             "ReadWriteOncePod"
           ]
+        },
+        "protectFromDeletion": {
+          "type": "boolean"
         }
       }
     },
@@ -1136,7 +1144,7 @@
         }
       }
     },
-    "alerts": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "silentEnabled": {"type": "boolean"}, "silentAfterSeconds": {"type": "integer", "minimum": 1200}}},
+    "alerts": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "silentEnabled": {"type": "boolean"}, "silentAfterSeconds": {"type": "integer", "enum": [900, 1800, 3600]}, "backupMaxAgeSeconds": {"type": "integer", "minimum": 600}}},
     "status": {
       "type": "object",
       "additionalProperties": false,
@@ -1383,6 +1391,10 @@
               "type": "string",
               "pattern": "^$|^s3://\\S+$"
             },
+            "region": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]*$"
+            },
             "expireDays": {
               "type": "integer",
               "minimum": 1
@@ -1393,6 +1405,42 @@
             "ambientIdentity": {
               "type": "boolean",
               "description": "true: use the identity the platform gives the snapshot pod; refused otherwise."
+            },
+            "login": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "secretName": {
+                      "type": "string"
+                    },
+                    "accessKeyIdKey": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "secretAccessKeyKey": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "refreshInterval": {
+                  "type": "string",
+                  "pattern": "^([0-9]+(s|m|h))+$"
+                }
+              }
+            },
+            "requireLogin": {
+              "type": "boolean"
             }
           }
         }

@@ -14,6 +14,9 @@ data:
   S3_BUCKET: {{ $s3.bucket | quote }}
   S3_URI: {{ $s3.uri | quote }}
   S3_EXPIRE_DAYS: {{ $s3.expireDays | quote }}
+  {{- with $s3.region }}
+  S3CMD_EXTRA_FLAG: {{ printf "--region=%s" . | quote }}
+  {{- end }}
   BAO_AUTH_PATH: kubernetes
   BAO_ROLE: snapshot
   BAO_ADDR: {{ include "openbao.activeAddr" . | quote }}
@@ -54,7 +57,7 @@ spec:
                 capabilities: {drop: [ALL]}
               envFrom:
                 - configMapRef: {name: {{ $fn }}-snapshot}
-              {{- with $s3.credentialsSecretName }}
+              {{- with include "openbao.backupLoginSecret" . }}
               env:
                 - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: AWS_ACCESS_KEY_ID}}}
                 - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: AWS_SECRET_ACCESS_KEY}}}
