@@ -39,6 +39,11 @@ tests:
   - it: refuses an unknown csr key (the block is closed)
     set: {unseal.kmip.csr.privateKey: "x"}
     asserts: [{failedTemplate: {}}]
-  - it: refuses an admission policy name over 63 characters
+  - it: cuts a long admission policy name and keeps it apart from another long one
     release: {name: openbao, namespace: a-namespace-name-that-is-far-too-long-for-the-limit}
-    asserts: [{failedTemplate: {errorPattern: 'longer than 63 characters'}}]
+    documentIndex: 3
+    asserts: [{equal: {path: metadata.name, value: a-namespace-name-that-is-far-too-long-27ac8251-kmip-csr}}]
+  - it: another long namespace with the same beginning gets another name
+    release: {name: openbao, namespace: a-namespace-name-that-is-far-too-long-for-another}
+    documentIndex: 3
+    asserts: [{equal: {path: metadata.name, value: a-namespace-name-that-is-far-too-long-ccca9e1d-kmip-csr}}]

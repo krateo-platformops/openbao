@@ -11,7 +11,7 @@ tests:
     documentIndex: 0
     asserts:
       - isKind: {of: ValidatingAdmissionPolicy}
-      - equal: {path: metadata.name, value: openbao-keep-store}
+      - equal: {path: metadata.name, value: krateo-system-openbao-3048b7c7-keep-store}
       - equal: {path: spec.failurePolicy, value: Fail}
       - equal: {path: spec.matchConstraints.namespaceSelector, value: {matchLabels: {kubernetes.io/metadata.name: krateo-system}}}
       - equal: {path: spec.matchConstraints.resourceRules, value: [{apiGroups: [""], apiVersions: [v1], operations: [DELETE], resources: [persistentvolumeclaims, namespaces]}]}
@@ -22,7 +22,7 @@ tests:
     documentIndex: 1
     asserts:
       - isKind: {of: ValidatingAdmissionPolicyBinding}
-      - equal: {path: spec, value: {policyName: openbao-keep-store, validationActions: [Deny]}}
+      - equal: {path: spec, value: {policyName: krateo-system-openbao-3048b7c7-keep-store, validationActions: [Deny]}}
   - it: both stay after helm uninstall
     set: {storage.protectFromDeletion: true}
     asserts:
@@ -32,15 +32,26 @@ tests:
     set: {storage.protectFromDeletion: true, replicas: 5, fullnameOverride: keys}
     documentIndex: 0
     asserts:
-      - equal: {path: metadata.name, value: keys-keep-store}
+      - equal: {path: metadata.name, value: krateo-system-keys-759e583a-keep-store}
       - equal: {path: 'spec.validations[0].expression', value: "request.resource.resource != 'persistentvolumeclaims' || !(oldObject.metadata.name in ['data-keys-0', 'data-keys-1', 'data-keys-2', 'data-keys-3', 'data-keys-4'])"}
   - it: not while only the certificate request is made
     values: [../ci/values-kmip-csr.yaml]
     set: {storage.protectFromDeletion: true}
     asserts:
       - hasDocuments: {count: 0}
-  - it: has the same name in every namespace, so that a second installation elsewhere is refused
+  - it: has a name of its own in every namespace, so that two stores never share a rule
     release: {name: openbao, namespace: another}
     set: {storage.protectFromDeletion: true}
     asserts:
-      - equal: {path: metadata.name, value: openbao-keep-store}
+      - equal: {path: metadata.name, value: another-openbao-8da99807-keep-store}
+      - equal: {path: 'metadata.labels["openbao-store-namespace"]', value: another}
+  - it: namespace a and release b-openbao
+    release: {name: b-openbao, namespace: a}
+    set: {storage.protectFromDeletion: true}
+    asserts:
+      - equal: {path: metadata.name, value: a-b-openbao-46fe1498-keep-store}
+  - it: namespace a-b and release openbao is another name
+    release: {name: openbao, namespace: a-b}
+    set: {storage.protectFromDeletion: true}
+    asserts:
+      - equal: {path: metadata.name, value: a-b-openbao-ba20464c-keep-store}

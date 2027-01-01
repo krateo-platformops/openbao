@@ -153,14 +153,15 @@ or another, are not affected. Whoever installs the chart needs the right to crea
 
 * **It stays on purpose** after `helm uninstall` and after the value is switched off: the claims outlive the release, so the rule does
   too. A new installation with the same name and namespace takes it over.
-* **The same release name in another namespace is refused** while the rule is there (`invalid ownership metadata`, naming the
-  `ValidatingAdmissionPolicy`): such an installation would be a new, empty store with a new key, not the old one moved. Two stores with the option on
-  in one cluster need two release names.
+* **Every store has its own rule**, named after its namespace and release and labelled `openbao-store-namespace`. A second store in the cluster, also
+  one with the same release name in another namespace, does not touch it. The rule does not stop such an installation either: it is a new, empty
+  store with a new key, not the old one moved. If both have consumers in the same namespace, give the second one its own `ca.configMapName`.
 * **To remove it**, for example to delete the store for good, an administrator deletes both objects, after the release is uninstalled or
   with the value off (otherwise the next upgrade brings them back):
 
   ```sh
-  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy <release>-keep-store
+  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy \
+    -l app.kubernetes.io/instance=<release>,openbao-store-namespace=<ns>
   ```
 * **It covers the claims and the namespace only**, not the volumes themselves. Use a storage class with `reclaimPolicy: Retain`
   (`storage.storageClassName`) as well: then a volume stays also when its claim is gone. Look at what the volumes really have:
@@ -364,6 +365,7 @@ outcomes:
   Confirm a store you initialised by hand before you switch `selfInit` on, and it is never judged: `kubectl create configmap <release>-initialised -n <ns> --from-literal=initialised-by=hand`
 * **A peer was killed while joining**: it stays at "cluster already has state" and does not open; the store itself is fine. Check first that the other pods
   are open (`bao status`) and take a snapshot. Then delete that one peer's volume and the pod, never those of a second one, and run `helm upgrade` so that the mark Job runs.
+  If both other pods are stuck and `<release>-0` is open: the same, one after the other. Touch the second peer only when the first one is open (`Sealed false`).
 
 A stuck peer and a half-made store can look alike (a pod at "cluster already has state"). One sign-in on an open pod tells them
 apart; it prints the policies of the role, never a token:
@@ -427,7 +429,7 @@ If the Secret exists but the ConfigMap `<name>-csr` is lost, the Job fails and s
 | `unseal.kmip.clientSecretRef.name` | (required) | the one name: the key Secret, and `<name>-csr` for the request |
 | `opensslImage` | `alpine/openssl`, pinned by tag and digest | used only by phase 1 and the check in phase 2 |
 
-The admission policy is named `<fullname>-<namespace>-kmip-csr`; a name over 63 characters is refused at render time.
+The admission policy is named `<namespace>-<fullname>-<hash>-kmip-csr`; a long namespace and fullname are cut, and the hash keeps the names apart.
 
 The Job's ServiceAccount may create Secrets and ConfigMaps but has no get, list or watch on Secrets, and a `ValidatingAdmissionPolicy`
 limits it to exactly that one Secret name and one ConfigMap name (RBAC cannot restrict `create` to a name). The cluster must serve

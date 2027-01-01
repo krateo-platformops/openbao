@@ -126,7 +126,8 @@ mutate "csr: a new certificate restarts the pods" $CT templates/statefulset.yaml
 mutate "csr: the status job reads the ConfigMap" $CT templates/status-cronjob.yaml '{{- if include "openbao.csrInstall" . }}
               configMap:' '{{- if false }}
               configMap:'
-mutate "csr: policy name length is checked" $CR $H '.Release.Namespace)) 63 -}}' '.Release.Namespace)) 6300 -}}'
+mutate "csr: a long policy name is cut"      $CR $H 'trunc 38' 'trunc 380'
+mutate "csr: the policy has the shared name" $CR templates/csr-request.yaml '(list . (include "openbao.sharedName" (list . "kmip-csr")) (list $sa) $secret $cm)' '(list . (printf "%s-%s-kmip-csr" $fn $ns) (list $sa) $secret $cm)'
 
 # ready means open, and what depends on it
 mutate "ready: a sealed server is not"       ha_test.yaml templates/statefulset.yaml 'sealedcode=503&uninitcode=200' 'sealedcode=200&uninitcode=200'
@@ -160,7 +161,10 @@ mutate "keep: off by default"                $K $KT 'and .Values.storage.protect
 mutate "keep: one namespace only"            $K $KT 'matchLabels: {"kubernetes.io/metadata.name": {{ $ns | quote }}}' 'matchLabels: {}'
 mutate "keep: every server's claim"          $K $KT 'until (int .Values.replicas)' 'until 3'
 mutate "keep: the namespace too"             $K $KT 'resources: ["persistentvolumeclaims", "namespaces"]' 'resources: ["persistentvolumeclaims"]'
-mutate "keep: one name in every namespace"   $K $KT 'printf "%s-keep-store" $fn' 'printf "%s-%s-keep-store" $fn $ns'
+mutate "keep: a rule of its own per namespace" $K $KT 'include "openbao.sharedName" (list . "keep-store")' 'printf "%s-keep-store" $fn'
+mutate "names: the hash keeps them apart"    $K templates/_helpers.tpl '(printf "%s/%s" $ns $fn | sha256sum | trunc 8)' '"00000000"'
+mutate "names: the cluster-wide binding"     jobs_test.yaml templates/rbac.yaml 'include "openbao.sharedName" (list . "auth-delegator")' 'printf "%s-auth-delegator" $fn'
+mutate "names: the Role at the consumers"    jobs_test.yaml templates/ca-job.yaml 'include "openbao.sharedName" (list . "ca")' 'printf "%s-ca" $fn'
 mutate "keep: the policy stays"              $K $KT '    helm.sh/resource-policy: keep
 spec:
   failurePolicy' '    helm.sh/resource-policy: delete

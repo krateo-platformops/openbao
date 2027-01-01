@@ -183,3 +183,13 @@ tests:
     documentSelector: {path: kind, value: Job}
     asserts:
       - contains: {path: 'spec.template.spec.containers[0].env', content: {name: DISABLE_UPSERT, value: "false"}}
+  - it: the cluster-wide binding has a name of its own for every namespace and release
+    template: templates/rbac.yaml
+    documentSelector: {path: kind, value: ClusterRoleBinding}
+    asserts:
+      - equal: {path: metadata.name, value: krateo-system-openbao-3048b7c7-auth-delegator}
+  - it: the Role in a consumer's namespace has a name of its own too
+    template: templates/ca-job.yaml
+    documentSelector: {path: kind, value: Role, matchMany: true}
+    asserts:
+      - equal: {path: metadata.name, value: krateo-system-openbao-3048b7c7-ca}

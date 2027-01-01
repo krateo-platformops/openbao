@@ -2,6 +2,7 @@
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 {{- $cm := .Values.ca.configMapName -}}
+{{- $role := include "openbao.sharedName" (list . "ca") -}}
 {{- $nss := fromJsonArray (include "openbao.caNamespaces" .) -}}
 # One Role per target namespace: it may only create ConfigMaps there and change the one named CA ConfigMap.
 {{- range $nss }}
@@ -9,7 +10,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ $fn }}-ca-{{ $ns }}
+  name: {{ $role }}
   namespace: {{ . }}
   labels: {{- include "openbao.labels" $ | nindent 4 }}
 rules:
@@ -24,10 +25,10 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ $fn }}-ca-{{ $ns }}
+  name: {{ $role }}
   namespace: {{ . }}
   labels: {{- include "openbao.labels" $ | nindent 4 }}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $fn }}-ca-{{ $ns }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $role }}}
 subjects:
   - {kind: ServiceAccount, name: {{ include "openbao.sa" (list $ "ca") }}, namespace: {{ $ns }}}
 {{- end }}

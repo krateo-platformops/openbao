@@ -27,7 +27,7 @@ metadata:
   namespace: {{ $ns }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
 rules:
-  # create cannot be limited to a name by RBAC: the ValidatingAdmissionPolicy {{ $fn }}-{{ $ns }}-kmip-csr does that.
+  # create cannot be limited to a name by RBAC: the ValidatingAdmissionPolicy {{ include "openbao.sharedName" (list . "kmip-csr") }} does that.
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create]
@@ -49,7 +49,7 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
 subjects:
   - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
 ---
-{{ include "openbao.csrPolicy" (list . (printf "%s-%s-kmip-csr" $fn $ns) (list $sa) $secret $cm) }}
+{{ include "openbao.csrPolicy" (list . (include "openbao.sharedName" (list . "kmip-csr")) (list $sa) $secret $cm) }}
 ---
 apiVersion: batch/v1
 kind: Job
