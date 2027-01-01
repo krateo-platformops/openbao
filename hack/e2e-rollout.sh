@@ -1188,7 +1188,11 @@ EOF
   [ -z "$(kubectl get statefulset,pvc -n "$ns" -o name)" ] || fail "login: the refused second phase made servers or volumes"
 
   log "login: the source comes, the same command again"
-  login_source store-one "$p1"; login_right
+  login_source store-one "$p1"; login_right; n=$(date +%s)
+  # after failed tries the External Secrets Operator pauses longer and longer, up to 7 minutes, for the SecretStore and for the ExternalSecret
+  # each on its own: the README says so, and that the command is repeated when the copy is there
+  kubectl wait --for=condition=Ready externalsecret/openbao-backup-login -n "$ns" --timeout=960s >/dev/null || { kubectl get secretstore,externalsecret openbao-backup-login -n "$ns" -o json | jq -r '.items[] | .kind + ": " + ([.status.conditions[]? | "\(.status) \(.reason) \(.message)"] | join("; "))' | cut -c1-400 | sed 's/^/[login] /'; kubectl get events -n "$ns" -o json | jq -r '.items[] | select(.involvedObject.name == "openbao-backup-login") | "\(.lastTimestamp) \(.involvedObject.kind) \(.reason) \(.message)"' | tail -n 8 | cut -c1-300 | sed 's/^/[login] /'; fail "login: the login was not copied within 16 minutes after its source came"; }
+  log "login: copied $(($(date +%s) - n)) s after the source came, nobody touched it"
   login_phase_two || { tail -n 5 "$WORK/l.out"; kubectl logs -n "$ns" job/openbao-needs-backup-login 2>&1 | tail -n 5; kubectl get externalsecret -n "$ns"; fail "login: phase 2 with the login there"; }
   retry 300 all_unsealed "$ns" || fail "login: the store did not open"; retry 120 has_active "$ns"
   public_key "$ns" > "$WORK/l.pem"; signs "$ns" "$WORK/l.pem" || fail "login: control: no signature"; u=$(uids "$ns")

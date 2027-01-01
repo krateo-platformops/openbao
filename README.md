@@ -125,7 +125,10 @@ backup:
 
 This makes a ServiceAccount, a SecretStore and an ExternalSecret, all named `<release>-backup-login`, in the release namespace. The chart gives that
 ServiceAccount **no right**: whoever owns `my-logins` adds a Role with `get` on exactly that Secret and binds it to the ServiceAccount.
-Set these values in the first phase of the certificate request already, so that the login is there before the store.
+Set these values in the first phase of the certificate request already, so that the login is there before the store. Best make the source Secret and
+the Role before that: after failed tries the External Secrets Operator pauses longer and longer, up to 7 minutes, for the SecretStore and for the
+ExternalSecret each on its own. So a login whose source or right comes later can take about a quarter of an hour. Wait for the copy with
+`kubectl wait --for=condition=Ready externalsecret/<release>-backup-login -n <ns> --timeout=16m`.
 
 With `requireLogin` a Job runs before anything is changed. Without a complete Secret a **new** store isn't made: the release stops, and
 `kubectl logs job/<release>-needs-backup-login -n <ns>` names the Secret, the missing keys and the source. Once the login is there, repeat the same
