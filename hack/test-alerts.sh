@@ -38,6 +38,17 @@ two "never $old" "never $old" | check "a missing backup is not a closed store" s
 { line 60 ok "$fresh"; line 360 problem "$fresh"; } | check "one bad run" sealed quiet
 two "$fresh" "$fresh" | check "lines come" status-silent quiet
 line 1500 ok "$fresh" | check "the last line is 25 minutes old" status-silent fires
+# an older ClickHouse (README): without its setting it refuses the query, in its own words, and with the setting the Alert works
+CLICKHOUSE_IMAGE=docker.io/clickhouse/clickhouse-server:25.12@sha256:8a790dd3468db22b1d4e7b18a176f378ff5ff6053b9c48dd4ea1fa71a24c5ba6; export CLICKHOUSE_IMAGE
+for a in backup-old sealed status-silent; do
+  if two "never $old" "never $old" | sh "$here/hack/alert-fires.sh" "$t/alerts.yaml" "openbao-$a" ns > "$t/out" 2> "$t/err"; then echo "FAIL $a, ClickHouse 25.12 without the setting: $(cat "$t/out"), expected a refusal"; : > "$t/failed"
+  elif grep -q "Enable the setting 'enable_full_text_index' to use function hasAllTokens" "$t/err"; then echo "ok   $a, ClickHouse 25.12 without the setting: refused, and it names the setting"
+  else echo "FAIL $a, ClickHouse 25.12 without the setting: $(tr '\n' ' ' < "$t/err" | cut -c1-200)"; : > "$t/failed"; fi
+done
+CLICKHOUSE_ARGS=--enable_full_text_index=1; export CLICKHOUSE_ARGS
+two "never $old" "never $old" | check "ClickHouse 25.12 with the setting" backup-old fires
+two "$fresh" "$fresh" | check "ClickHouse 25.12 with the setting, a fresh backup" backup-old quiet
+unset CLICKHOUSE_IMAGE CLICKHOUSE_ARGS
 if [ -e "$t/failed" ]; then failed=yes; else failed=no; fi; rm -f "$t/failed"
 # control: a wrong expectation must be noticed, or a red row above would not count either
 two "$fresh" "$fresh" | check "control, wrong on purpose" backup-old fires > "$t/control"

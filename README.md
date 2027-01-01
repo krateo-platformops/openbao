@@ -76,7 +76,9 @@ ORDER BY Timestamp DESC LIMIT 12
 ```
 
 All Alerts read the lines from that log store, a ClickHouse in which the function `hasAllTokens` can be used: from 26.2 on as it is, in 25.12 with the setting
-`enable_full_text_index`. Where the container logs are not collected, leave `alerts.enabled`
+`enable_full_text_index`. **If the log store refuses a query, the Alert stays quiet:** it keeps its last state and opens nothing. Only its condition
+says so, `Evaluating` is then `False` with the reason `QueryFailing`. Look once after switching the Alerts on:
+`kubectl get alerts.observability.krateo.io -n <ns> -o custom-columns='NAME:.metadata.name,EVALUATING:.status.conditions[?(@.type=="Evaluating")].status'`. Where the container logs are not collected, leave `alerts.enabled`
 off, which switches off all of them: the Alert for the missing line would fire permanently and the others never could.
 Nothing watches the key store there then. After a new installation the Alert for the missing line opens nothing during the alert provider's warm-up time.
 

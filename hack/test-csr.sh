@@ -80,7 +80,7 @@ grep -E 'get secret|get secrets|-o yaml.*secret' "$STUB_LOG" >/dev/null && bad "
 
 reset_stub; touch "$STUB_DIR/exists" "$STUB_DIR/cm"; gen "$work/g2" ecdsa-p256
 out=$(publish "$work/g2" 2>&1) && rc=0 || rc=$?
-if [ "$rc" -eq 0 ] && ! grep -q 'configmap\|apply' "$STUB_LOG" | grep -v 'get configmap' >/dev/null 2>&1 && [ ! -e "$work/g2/key.pem" ] && echo "$out" | grep -q 'nothing was changed'; then ok "publish: an existing Secret with its request is left alone (exit 0), the new key is dropped"; else bad "publish existing+cm (rc=$rc): $out"; fi
+if [ "$rc" -eq 0 ] && [ ! -e "$work/g2/key.pem" ] && echo "$out" | grep -q 'nothing was changed'; then ok "publish: an existing Secret with its request is left alone (exit 0), the new key is dropped"; else bad "publish existing+cm (rc=$rc): $out"; fi
 grep -q '^apply\|^create configmap' "$STUB_LOG" && bad "publish touched the ConfigMap although the Secret exists"
 
 reset_stub; touch "$STUB_DIR/exists"; gen "$work/g3" ecdsa-p256
