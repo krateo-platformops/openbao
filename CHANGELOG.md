@@ -2,7 +2,7 @@
 
 ## 0.3.1
 
-Without `backup.enabled` nothing but the script ConfigMap changes, and no update restarts a server. With it the status job
+Without `backup.enabled` nothing but the script ConfigMap changes, and the Alerts where `alerts.enabled` is on. No update restarts a server. With it the status job
 gets one more container and the right to read one CronJob.
 
 ### Added
@@ -14,6 +14,8 @@ gets one more container and the right to read one CronJob.
 
 ### Changed
 
+- **The Alerts are plain conditions on one status line,** without a query of their own, so an alert provider that accepts only those takes them in every namespace. Two bad runs in a row are now two windows of 5 minutes in a row. With `alerts.enabled` the chart therefore refuses `status.enabled: false` and any `status.schedule` but `*/5 * * * *`.
+- `alerts.silentAfterSeconds` takes 900 (the new default, until now 1200), 1800 or 3600. **If you have set another value, change it before you upgrade.** The Alert fires between one and two such lengths after the last line.
 - The messages and the README name the restore from a backup first when a self-initialisation did not complete, and deleting the volumes only for a store with which nothing has ever been signed or stored.
 
 ## 0.3.0

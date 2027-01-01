@@ -17,7 +17,10 @@ tests:
       - matchRegex: {path: spec.where, pattern: "hasAllTokens\\(lower\\(Body\\), "}
       - matchRegex: {path: spec.description, pattern: "at least one server"}
       - matchRegex: {path: spec.where, pattern: "IN \\('problem', 'unknown'\\)"}
-      - matchRegex: {path: spec.where, pattern: "LIMIT 2\\)\\) = 2$"}
+      - notMatchRegex: {path: spec.where, pattern: "(?i)select"}
+      - equal: {path: spec.interval, value: 5m}
+      - equal: {path: spec.consecutiveWindows, value: 2}
+      - equal: {path: spec.threshold, value: 1}
       - matchRegex: {path: spec.description, pattern: "for about 10 minutes"}
       - equal: {path: spec.thresholdType, value: above}
   - it: fires when the line stops coming or never came
@@ -25,18 +28,48 @@ tests:
     documentIndex: 1
     asserts:
       - isKind: {of: Alert}
-      - matchRegex: {path: spec.where, pattern: "'krateo-system' AND ResourceAttributes\\['telemetry.source'\\] = '' AND Timestamp >= now\\(\\) - INTERVAL 1800 SECOND\\) > 0"}
+      - matchRegex: {path: spec.where, pattern: "^hasAllTokens.*'openbao status'.*'krateo-system' AND ResourceAttributes\\['telemetry.source'\\] = ''$"}
       - equal: {path: spec.thresholdType, value: below}
-      - matchRegex: {path: spec.description, pattern: "1800 seconds, or none ever"}
+      - equal: {path: spec.threshold, value: 1}
+      - equal: {path: spec.interval, value: 30m}
+      - notExists: {path: spec.consecutiveWindows}
+      - matchRegex: {path: spec.description, pattern: "window of 30 minutes, or none ever"}
+  - it: a quarter of an hour is the default
+    set: {alerts.enabled: true}
+    documentIndex: 1
+    asserts:
+      - equal: {path: spec.interval, value: 15m}
+  - it: an hour has a name of its own
+    set: {alerts.enabled: true, alerts.silentAfterSeconds: 3600}
+    documentIndex: 1
+    asserts:
+      - equal: {path: spec.interval, value: 1h}
+  - it: only the windows that exist are accepted
+    set: {alerts.enabled: true, alerts.silentAfterSeconds: 1200}
+    asserts:
+      - failedTemplate: {}
   - it: the missing line Alert has a switch of its own
     set: {alerts.enabled: true, alerts.silentEnabled: false}
     asserts:
       - hasDocuments: {count: 1}
       - matchRegex: {path: spec.where, pattern: "IN \\('problem', 'unknown'\\)"}
-  - it: without the status job there is no line to read
+  - it: without the status job there is no line to read, so it is refused
     set: {alerts.enabled: true, status.enabled: false}
     asserts:
+      - failedTemplate: {errorPattern: "alerts.enabled is true, but status.enabled is false"}
+  - it: another schedule is refused while Alerts are on
+    set: {alerts.enabled: true, status.schedule: "*/10 * * * *"}
+    asserts:
+      - failedTemplate: {errorPattern: "alerts.enabled is true, but status.schedule is .*10 .*windows of 5 minutes"}
+  - it: without Alerts the job may be off or run at any time
+    set: {status.enabled: false, status.schedule: "*/10 * * * *"}
+    asserts:
       - hasDocuments: {count: 0}
+  - it: the schedule is checked in the first phase of the certificate request too
+    values: [../ci/values-kmip-csr.yaml]
+    set: {alerts.enabled: true, status.schedule: "*/10 * * * *"}
+    asserts:
+      - failedTemplate: {errorPattern: "windows of 5 minutes"}
   - it: an old or missing backup has an Alert of its own, only with backups on
     values: [../ci/values-full.yaml]
     set: {alerts.enabled: true}
@@ -44,10 +77,13 @@ tests:
     asserts:
       - isKind: {of: Alert}
       - equal: {path: metadata.name, value: openbao-backup-old}
-      - matchRegex: {path: spec.where, pattern: "INTERVAL 46800 SECOND\\)"}
-      - matchRegex: {path: spec.where, pattern: "ifNull\\(parseDateTimeBestEffortOrNull\\(b\\), toDateTime\\(0\\)\\) <"}
+      - matchRegex: {path: spec.where, pattern: "INTERVAL 46800 SECOND$"}
+      - matchRegex: {path: spec.where, pattern: "ifNull\\(parseDateTimeBestEffortOrNull\\(JSONExtractString\\(.*\\)\\), toDateTime\\(0\\)\\) < now"}
+      - matchRegex: {path: spec.where, pattern: "AND JSONHas\\(Body, 'last_backup'\\) AND"}
       - matchRegex: {path: spec.where, pattern: "if\\(JSONExtractString\\(Body, 'last_backup'\\) = 'never', 'backup_cronjob_created', 'last_backup'\\)"}
-      - matchRegex: {path: spec.where, pattern: "LIMIT 2\\)\\) = 2$"}
+      - notMatchRegex: {path: spec.where, pattern: "(?i)select"}
+      - equal: {path: spec.interval, value: 5m}
+      - equal: {path: spec.consecutiveWindows, value: 2}
       - matchRegex: {path: spec.where, pattern: "'krateo-system'"}
       - matchRegex: {path: spec.description, pattern: "46800 seconds old, or there is still none that long after the backup was set up, or the job could not find out.*openbao-snapshot"}
       - equal: {path: spec.thresholdType, value: above}
@@ -56,7 +92,7 @@ tests:
     set: {alerts.enabled: true, alerts.backupMaxAgeSeconds: 180000}
     documentIndex: 2
     asserts:
-      - matchRegex: {path: spec.where, pattern: "INTERVAL 180000 SECOND\\)"}
+      - matchRegex: {path: spec.where, pattern: "INTERVAL 180000 SECOND$"}
       - matchRegex: {path: spec.description, pattern: "180000 seconds"}
   - it: without backups there are the two other Alerts only
     set: {alerts.enabled: true}

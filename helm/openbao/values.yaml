@@ -277,13 +277,14 @@ status:
 
 # An Alert on the status Job's log line (JSON, msg "openbao status"): a server pod sealed or unreachable, or a state the
 # Job could not find out. Needs the Alert CRD of krateo-observability (observability.krateo.io) and the pod logs in its log
-# store. Off by default.
+# store. Off by default. On, it needs status.enabled and status.schedule "*/5 * * * *"; the chart refuses anything else.
 alerts:
   enabled: false
-  # A second Alert fires when no status line has come for this long, or none at all (the job runs every 5 minutes).
+  # A second Alert fires when no status line has come in a whole window of this length, or none at all: 900, 1800 or 3600. The
+  # windows follow the clock, so it fires between one and two such lengths after the last line, plus a few minutes.
   # Where the container logs are not collected, leave alerts.enabled off: this one would fire permanently there.
   silentEnabled: true
-  silentAfterSeconds: 1200
+  silentAfterSeconds: 900
   # With backup.enabled a third Alert fires when the last successful backup is older than this, when there is still none this long
   # after the backup CronJob was created, or when the job could not find out. Keep it a bit above twice the interval of backup.schedule (default: 13 h for 6 h).
   backupMaxAgeSeconds: 46800

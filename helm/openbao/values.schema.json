@@ -1139,7 +1139,7 @@
         }
       }
     },
-    "alerts": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "silentEnabled": {"type": "boolean"}, "silentAfterSeconds": {"type": "integer", "minimum": 1200}, "backupMaxAgeSeconds": {"type": "integer", "minimum": 600}}},
+    "alerts": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "silentEnabled": {"type": "boolean"}, "silentAfterSeconds": {"type": "integer", "enum": [900, 1800, 3600]}, "backupMaxAgeSeconds": {"type": "integer", "minimum": 600}}},
     "status": {
       "type": "object",
       "additionalProperties": false,

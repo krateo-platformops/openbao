@@ -456,6 +456,11 @@ by name). Every answer that is not a time of that CronJob is `unknown`, and the 
 is too old. With `never` it goes by the age of the CronJob, so a new installation raises nothing before its first backup is overdue. The state of the servers in the same line does not depend on it. The reclaim policy of the volumes is not reported: reading it needs a
 cluster-wide right on PersistentVolumes, too much for this job.
 
+The Alerts are plain conditions on one status line and contain no query: an alert provider may accept only that from an Alert outside its own
+namespace, and the rows an Alert shows are then the lines it is about. "Two runs in a row" is therefore two windows of 5 minutes in a row, each
+with a bad line, and "no line" is one empty window. This holds only while the job runs every 5 minutes, so the chart refuses another
+`status.schedule`, and a switched-off status job, as long as `alerts.enabled` is true.
+
 `storage.protectFromDeletion` is an admission policy and not a finalizer or an RBAC rule: it holds for every caller, also for
 the one who may do everything in the namespace, and it does not leave objects that hang in deletion. Names are
 compared exactly and the policy matches the release namespace by the label Kubernetes sets itself.

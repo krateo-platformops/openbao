@@ -62,11 +62,15 @@ kubectl get cm openbao-status -n <ns> -o jsonpath='{.data}'                     
 
 The status job also prints one JSON line at every run (`"msg":"openbao status"`, `status` `ok`, `problem` or `unknown`);
 `alerts.enabled` adds Alerts on it, a third one only with backups on (next section). Two are about the servers: one when two runs in a row (about 10 minutes) say `problem` or `unknown`, one
-for no line in `alerts.silentAfterSeconds` (default 20 minutes). A single bad run raises nothing, and neither does a
+for no line in a whole window of `alerts.silentAfterSeconds` (900, the default, 1800 or 3600). These windows follow the clock, so with the default it fires 15 to 30 minutes after the last line, plus a few minutes. A single bad run raises nothing, and neither does a
 server that is bad in every other run: such flapping shows only in the lines.
 
-The first Alert clears at the first line that says `ok` again. The rows the Alert itself shows are not the cause; the
-last status lines are, in the platform's log store:
+The Alerts count runs in windows of 5 minutes, so they need `status.enabled` and the schedule `*/5 * * * *`: with `alerts.enabled` the chart
+refuses to render anything else, also when the schedule is changed later. Each Alert is a plain condition on one log line, without a query of its own, and reads only the lines of its own namespace.
+
+The first Alert clears with the first window of 5 minutes without a bad line. That is also so when the job stops while the store is
+sealed; the Alert for the missing line then takes over after its own time. The rows the first Alert shows are the bad status
+lines themselves. All of them, in the platform's log store:
 
 ```sql
 SELECT Timestamp, Body FROM otel_logs
@@ -86,7 +90,7 @@ Nothing watches the key store there then. After a new installation the Alert for
 
 With `backup.enabled` the same line carries `last_backup`: the UTC time of the last successful backup, `never`, or `unknown` when
 the status job could not read it. With `never` the line also says when the backup CronJob was created (`backup_cronjob_created`). The ConfigMap has it as `lastBackup`. With `alerts.enabled` the Alert `<release>-backup-old` fires
-when two runs in a row say that it is older than `alerts.backupMaxAgeSeconds` or `unknown`, or still `never` that long after the CronJob was created. The default, 13 hours, is
+when two runs in a row (two windows of 5 minutes) say that it is older than `alerts.backupMaxAgeSeconds` or `unknown`, or still `never` that long after the CronJob was created. The default, 13 hours, is
 a bit more than twice the default schedule of 6 hours: one failed run raises nothing, two do. Set it to match your `backup.schedule`.
 
 The first scheduled backup of a new installation can be hours away. We recommend to start it by hand before the store holds anything that matters; it also shows at once whether the bucket and its login work:

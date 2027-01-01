@@ -31,13 +31,23 @@ two unknown "$old" | check "two different reasons" backup-old fires
 two unknown "$fresh" | check "one run could not find out" backup-old quiet
 two "$fresh" "never $old" | check "the first backup has come" backup-old quiet
 two "never $old" - | check "one line only carries the field" backup-old quiet
+{ line 60 ok "$old"; line 90 ok "$old"; } | check "two lines in one window, as from a retried pod" backup-old quiet
 two - - | check "lines without the field" backup-old quiet
 two "never $old" "never $old" | sed 's/openbao status/another status/' | check "lines of something else" backup-old quiet
 two "never $old" "never $old" | check "a missing backup is not a closed store" sealed quiet
 { line 60 problem "$fresh"; line 360 unknown "$fresh"; } | check "two bad runs" sealed fires
 { line 60 ok "$fresh"; line 360 problem "$fresh"; } | check "one bad run" sealed quiet
+{ line 60 problem "$fresh"; line 360 ok "$fresh"; line 660 problem "$fresh"; } | check "bad, good, bad" sealed quiet
+{ line 60 problem "$fresh"; line 90 problem "$fresh"; line 360 ok "$fresh"; } | check "two bad lines in one window" sealed quiet
+LINES_NAMESPACE=other; export LINES_NAMESPACE
+{ line 60 problem "$old"; line 360 problem "$old"; } | check "bad lines of another namespace" sealed quiet
+two "$old" "$old" | check "old backups of another namespace" backup-old quiet
+two "$fresh" "$fresh" | check "only another namespace has lines" status-silent fires
+unset LINES_NAMESPACE
 two "$fresh" "$fresh" | check "lines come" status-silent quiet
-line 1500 ok "$fresh" | check "the last line is 25 minutes old" status-silent fires
+line 840 ok "$fresh" | check "the last line is 14 minutes old" status-silent quiet
+line 960 ok "$fresh" | check "the last line is 16 minutes old" status-silent fires
+: | check "there never was a line" status-silent fires
 # an older ClickHouse (README): without its setting it refuses the query, in its own words, and with the setting the Alert works
 CLICKHOUSE_IMAGE=docker.io/clickhouse/clickhouse-server:25.12@sha256:8a790dd3468db22b1d4e7b18a176f378ff5ff6053b9c48dd4ea1fa71a24c5ba6; export CLICKHOUSE_IMAGE
 for a in backup-old sealed status-silent; do
