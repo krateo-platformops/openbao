@@ -83,11 +83,16 @@ tests:
       - hasDocuments: {count: 0}
         template: templates/backup-login-check.yaml
   - it: two sources of the login are refused
-    template: templates/backup-login.yaml
+    template: templates/configmap.yaml
     set: {backup.s3.credentialsSecretName: mine}
     asserts: [{failedTemplate: {errorPattern: "set credentialsSecretName OR login.enabled, not both"}}]
-  - it: a source without a name is refused
+  - it: two sources are refused in the first phase too
     template: templates/backup-login.yaml
+    values: [../ci/values-kmip-csr.yaml]
+    set: {unseal.kmip.csr.certificate: "", backup.s3.credentialsSecretName: mine}
+    asserts: [{failedTemplate: {errorPattern: "set credentialsSecretName OR login.enabled, not both"}}]
+  - it: a source without a name is refused
+    template: templates/configmap.yaml
     set: {backup.s3.login.source.secretName: ""}
     asserts: [{failedTemplate: {errorPattern: "needs backup.s3.login.source.namespace and source.secretName"}}]
   - it: a required login needs a Secret to wait for

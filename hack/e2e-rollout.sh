@@ -743,6 +743,13 @@ restore() {
 
 # last_success NS: what the CronJob itself says; last_backup LINE: the field of a status line
 last_success() { kubectl get cronjob openbao-snapshot -n "$1" -o jsonpath='{.status.lastSuccessfulTime}'; }
+# why_unknown NS: the status line has no time although there should be one: what the container that asks says, now and a second time
+why_unknown() {
+  echo "[backup] may it read the CronJob: $(kubectl auth can-i get cronjobs.batch/openbao-snapshot -n "$1" --as "system:serviceaccount:$1:$(kubectl get cronjob openbao-status -n "$1" -o jsonpath='{.spec.jobTemplate.spec.template.spec.serviceAccountName}')" 2>&1 | tail -n 1)"
+  echo "[backup] the same question from outside: $(kubectl get cronjob openbao-snapshot -n "$1" -o jsonpath='{.metadata.name}={.metadata.creationTimestamp}={.status.lastSuccessfulTime}' 2>&1)"
+  kubectl logs -n "$1" job/e2e-status -c last-backup 2>&1 | tail -n 8 | cut -c1-240 | sed 's/^/[backup] first run: /'
+  status_line "$1" | sed 's/^/[backup] second run: /'; kubectl logs -n "$1" job/e2e-status -c last-backup 2>&1 | tail -n 8 | cut -c1-240 | sed 's/^/[backup] second run: /'
+}
 last_backup() { jq -r '.last_backup // "no field"' <<< "$1"; }
 # backup_alert NS LINE: would the chart's Alert fire if the two newest runs had written this line? (limit: 10 minutes)
 backup_alert() {
@@ -766,6 +773,7 @@ step_backup() {
   cp "$WORK/sig.der" "$WORK/b.der"
   t=$(consumer_token "$ns" krateo-audit-worm-seal consumer-audit-seal audit-worm-sign) && bao_as "$ns" "$t" kv put -mount=secret -cas=0 audit-worm/head seq=7 >/dev/null || fail "backup: control: the head record cannot be written"
   line=$(status_line "$ns") || fail "backup: the status Job wrote no line"; log "backup: before the first one: $line"
+  [ "$(last_backup "$line")" = never ] || why_unknown "$ns"
   [ "$(last_backup "$line")" = never ] || fail "backup: no backup yet, but the status line does not say never"
   created=$(kubectl get cronjob openbao-snapshot -n "$ns" -o jsonpath='{.metadata.creationTimestamp}')
   [ "$(jq -r .backup_cronjob_created <<< "$line")" = "$created" ] || fail "backup: the status line does not say when the CronJob was created, $created"
