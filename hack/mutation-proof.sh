@@ -126,7 +126,8 @@ mutate "csr: a new certificate restarts the pods" $CT templates/statefulset.yaml
 mutate "csr: the status job reads the ConfigMap" $CT templates/status-cronjob.yaml '{{- if include "openbao.csrInstall" . }}
               configMap:' '{{- if false }}
               configMap:'
-mutate "csr: policy name length is checked" $CR $H '.Release.Namespace)) 63 -}}' '.Release.Namespace)) 6300 -}}'
+mutate "csr: a long policy name is cut"      $CR $H 'trunc 38' 'trunc 380'
+mutate "csr: the policy has the shared name" $CR templates/csr-request.yaml '(list . (include "openbao.sharedName" (list . "kmip-csr")) (list $sa) $secret $cm)' '(list . (printf "%s-%s-kmip-csr" $fn $ns) (list $sa) $secret $cm)'
 
 # ready means open, and what depends on it
 mutate "ready: a sealed server is not"       ha_test.yaml templates/statefulset.yaml 'sealedcode=503&uninitcode=200' 'sealedcode=200&uninitcode=200'

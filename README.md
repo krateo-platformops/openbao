@@ -428,7 +428,7 @@ If the Secret exists but the ConfigMap `<name>-csr` is lost, the Job fails and s
 | `unseal.kmip.clientSecretRef.name` | (required) | the one name: the key Secret, and `<name>-csr` for the request |
 | `opensslImage` | `alpine/openssl`, pinned by tag and digest | used only by phase 1 and the check in phase 2 |
 
-The admission policy is named `<fullname>-<namespace>-kmip-csr`; a name over 63 characters is refused at render time.
+The admission policy is named `<namespace>-<fullname>-<hash>-kmip-csr`; a long namespace and fullname are cut, and the hash keeps the names apart.
 
 The Job's ServiceAccount may create Secrets and ConfigMaps but has no get, list or watch on Secrets, and a `ValidatingAdmissionPolicy`
 limits it to exactly that one Secret name and one ConfigMap name (RBAC cannot restrict `create` to a name). The cluster must serve
