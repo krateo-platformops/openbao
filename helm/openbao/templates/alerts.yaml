@@ -69,5 +69,25 @@ spec:
   consecutiveWindows: 2
   description: {{ printf "Two runs of the status job in a row: the last successful backup of the key store is more than %d seconds old, or there is still none that long after the backup was set up, or the job could not find out. last_backup in the last status lines says which; the cause is in the log of the newest Job of the CronJob %s-snapshot (README)." (int .Values.alerts.backupMaxAgeSeconds) (include "openbao.fullname" .) | quote }}
 {{- end }}
+{{- if eq .Values.unseal.mode "kmip" }}
+---
+{{- /* A line of its own, printed by the same job after the status line: how long the client certificate for the key service is valid. */ -}}
+{{- $cert := printf "hasAllTokens(lower(Body), ['openbao', 'certificate']) AND JSONExtractString(Body, 'msg') = 'openbao client certificate' AND JSONExtractString(Body, 'level') = 'WARN' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND ResourceAttributes['telemetry.source'] = ''" .Release.Namespace }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "openbao.fullname" . }}-certificate
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  displayName: "Key store client certificate expires soon"
+  severity: High
+  where: {{ $cert | quote }}
+  threshold: 1
+  thresholdType: above
+  interval: 5m
+  consecutiveWindows: 2
+  description: {{ printf "The certificate the key store shows to its key service has fewer than %d days left, has expired or could not be read; days_left in the newest line says which. Running servers stay open, but a server that restarts after the expiry stays closed. Renew it before that (README)." (int .Values.unseal.kmip.clientCertificate.warnDays) | quote }}
+{{- end }}
 {{- end }}
 {{- end }}

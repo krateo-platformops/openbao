@@ -62,6 +62,9 @@ sh "$here/hack/test-csr.sh"
 echo "== status line in every state"
 sh "$here/hack/test-status.sh"
 
+echo "== the login of the backup bucket: when a new store waits for it"
+sh "$here/hack/test-backup-login.sh"
+
 echo "== KMIP client certificate expiry check"
 sh "$here/hack/test-certcheck.sh"
 

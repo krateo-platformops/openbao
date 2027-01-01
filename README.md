@@ -68,6 +68,9 @@ server that is bad in every other run: such flapping shows only in the lines.
 The Alerts count runs in windows of 5 minutes, so they need `status.enabled` and the schedule `*/5 * * * *`: with `alerts.enabled` the chart
 refuses to render anything else, also when the schedule is changed later. Each Alert is a plain condition on one log line, without a query of its own, and reads only the lines of its own namespace.
 
+With `unseal.mode: kmip` one more Alert, `<release>-certificate`, reads a line of its own (`"msg":"openbao client certificate"`, `days_left`): it fires when the client certificate
+has fewer than `unseal.kmip.clientCertificate.warnDays` days left, has expired or can't be read.
+
 The first Alert clears with the first window of 5 minutes without a bad line. That is also so when the job stops while the store is
 sealed; the Alert for the missing line then takes over after its own time. The rows the first Alert shows are the bad status
 lines themselves. All of them, in the platform's log store:
@@ -99,7 +102,33 @@ The first scheduled backup of a new installation can be hours away. We recommend
 kubectl create job first-backup --from=cronjob/<release>-snapshot -n <ns>
 ```
 
-The time is the CronJob's own. A CronJob that was deleted and created again (also by `helm uninstall` and a new installation) starts at `never`,
+**The login of the bucket** is a Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the release namespace, named in
+`backup.s3.credentialsSecretName`. Instead, the chart can copy it from a Secret of another namespace (External Secrets Operator needed):
+
+```yaml
+backup:
+  s3:
+    requireLogin: true          # no new store before its backup has a login
+    login:
+      enabled: true
+      source: {namespace: my-logins, secretName: my-bucket-login, accessKeyIdKey: AWS_ACCESS_KEY_ID, secretAccessKeyKey: AWS_SECRET_ACCESS_KEY}
+```
+
+This makes a ServiceAccount, a SecretStore and an ExternalSecret, all named `<release>-backup-login`, in the release namespace. The chart gives that
+ServiceAccount **no right**: whoever owns `my-logins` adds a Role with `get` on exactly that Secret and binds it to the ServiceAccount.
+Set these values in the first phase of the certificate request already, so that the login is there before the store.
+
+With `requireLogin` a Job runs before anything is changed. Without a complete Secret a **new** store isn't made: the release stops, and
+`kubectl logs job/<release>-needs-backup-login -n <ns>` names the Secret, the missing keys and the source. Once the login is there, repeat the same
+command. A store that is already initialised is never held up by it. A changed login is used by the first backup after `login.refreshInterval`. If the source
+can't be read any more, the last login stays in use.
+
+**A login that may not delete.** The backup job deletes files older than `backup.s3.expireDays` itself. If the bucket removes old files by a rule of its
+own, set `expireDays` far above that rule (for example 3650): the job then never deletes, and the login needs only list, read and write. Keep old
+versions in the bucket too, because whoever may write can also overwrite. The rule goes on deleting when backups have stopped, so react to the Alert `<release>-backup-old` in time.
+Every file has the date and the time of its backup (UTC, to the minute) in its name.
+
+The time of the last backup is the CronJob's own. A CronJob that was deleted and created again (also by `helm uninstall` and a new installation) starts at `never`,
 whatever is in the bucket, and its age starts again too. It says that the upload succeeded, not that the file can be restored: test a restore.
 
 ## Keeping the volumes
@@ -182,7 +211,7 @@ is in docs/design.md, "Backup".
 | `unseal.kmip.caSecretRef` or `caConfigMapRef` | `{name, key}` | no | CA of the server certificate; not both |
 | `unseal.kmip.csr.enabled` | bool | no | create the client key in the cluster (two phases) |
 | `unseal.kmip.csr.certificate` | PEM string | phase 2 | the signed, public certificate |
-| `unseal.kmip.clientCertificate.warnDays` | int | no | default 30 |
+| `unseal.kmip.clientCertificate.warnDays` | int | no | default 30; below it the status job fails and the Alert `<release>-certificate` fires |
 
 Every other `unseal.kmip` key (`serverName`, `timeout`, `encryptAlg`, `tls12Ciphers`, `certKey`, `keyKey`) is optional.
 
@@ -348,7 +377,8 @@ Some KMIP services sign the client certificate from a certificate request, so th
    a hook first checks that the certificate belongs to the request's key and has not expired (otherwise the release fails and the hook's
    log says why), and the platform installs with the certificate in its own ConfigMap `<name>-cert`, mounted next to the key (the
    certificate is public and never enters the Secret, so nothing can read the key through it). The request Job and its RBAC disappear
-   with that upgrade. A new certificate for the same key: `helm upgrade` with it again; the pods restart.
+   with that upgrade. A new certificate for the same key: `helm upgrade` with it again; the pods restart one at a time. **Renew while the old one is
+   still valid:** running servers stay open after it has expired, but a server that restarts then stays closed until the new one is there.
 
 If the Secret exists but the ConfigMap `<name>-csr` is lost, the Job fails and says so: delete the Secret (only if nothing uses the key) and run step 1 again, or restore the ConfigMap from a copy of the request.
 

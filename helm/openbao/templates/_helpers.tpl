@@ -204,6 +204,25 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- toJson $c -}}
 {{- end -}}
 
+{{/* The login of the backup bucket: the objects of backup.s3.login have one name, which is also the Secret's. */}}
+{{- define "openbao.backupLogin" -}}
+{{- printf "%s-backup-login" (include "openbao.fullname" .) -}}
+{{- end -}}
+{{- define "openbao.backupLoginSecret" -}}
+{{- if .Values.backup.s3.login.enabled -}}{{ include "openbao.backupLogin" . }}{{- else -}}{{ .Values.backup.s3.credentialsSecretName }}{{- end -}}
+{{- end -}}
+{{/* Also called in the first phase of unseal.kmip.csr, which renders the login's objects but does not run openbao.validate. */}}
+{{- define "openbao.validateBackupLogin" -}}
+{{- $s3 := .Values.backup.s3 -}}
+{{- if $s3.login.enabled -}}
+{{- if $s3.credentialsSecretName -}}{{ fail "backup.s3: set credentialsSecretName OR login.enabled, not both: login makes the Secret itself" }}{{- end -}}
+{{- if not (and $s3.login.source.namespace $s3.login.source.secretName) -}}{{ fail "backup.s3.login.enabled needs backup.s3.login.source.namespace and source.secretName: the Secret the login is copied from" }}{{- end -}}
+{{- end -}}
+{{- if $s3.requireLogin -}}
+{{- if not (or $s3.login.enabled $s3.credentialsSecretName) -}}{{ fail "backup.s3.requireLogin waits for a Secret, so it needs backup.s3.credentialsSecretName or backup.s3.login.enabled" }}{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Render-time validation. Everything here fails closed with a message naming the value. */}}
 {{- define "openbao.validate" -}}
 {{- $mode := .Values.unseal.mode -}}
@@ -238,7 +257,8 @@ Every consumer: declared ones, the conformance probe consumer and (apiserver KMS
 {{- end -}}
 {{- if .Values.backup.enabled -}}
 {{- $s3 := .Values.backup.s3 -}}
-{{- if not (or $s3.credentialsSecretName .Values.backup.serviceAccountAnnotations $s3.ambientIdentity) -}}{{ fail "backup.s3: no credential given. Set credentialsSecretName (an existing Secret), or backup.serviceAccountAnnotations (a role for the snapshot ServiceAccount), or choose the platform identity explicitly with backup.s3.ambientIdentity=true" }}{{- end -}}
+{{- include "openbao.validateBackupLogin" . -}}
+{{- if not (or $s3.credentialsSecretName $s3.login.enabled .Values.backup.serviceAccountAnnotations $s3.ambientIdentity) -}}{{ fail "backup.s3: no credential given. Set credentialsSecretName (an existing Secret), or login.enabled (copied from another namespace), or backup.serviceAccountAnnotations (a role for the snapshot ServiceAccount), or choose the platform identity explicitly with backup.s3.ambientIdentity=true" }}{{- end -}}
 {{- end -}}
 {{- if eq $mode "kmip" -}}
 {{- $u := .Values.unseal.kmip -}}

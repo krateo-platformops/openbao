@@ -31,6 +31,14 @@ check "90 days left, warn 30: passes" pass "$work/c90.pem" 30
 check "400 days left, warn 30: passes" pass "$work/c400.pem" 30
 check "90 days left, warn 100: fails" fail "$work/c90.pem" 100
 check "5 days left, warn 3: passes (the threshold decides)" pass "$work/c5.pem" 3
+# the line a log-based alert reads: WARN exactly when the verdict fails, and valid JSON in every case
+line() { # NAME FILE WARN LEVEL DAYS-PATTERN
+  kmip_cert_report "$2" || true; l=$(kmip_cert_line "$3")
+  if printf '%s' "$l" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(not (d["level"]==sys.argv[1] and d["msg"]=="openbao client certificate" and d["warn_days"]==int(sys.argv[2]) and str(d["days_left"]) in sys.argv[3].split()))' "$4" "$3" "$5"; then echo "ok   line: $1"; else echo "FAIL line: $1: $l"; fail=1; fi
+}
+line "5 days left" "$work/c5.pem" 30 WARN "4 5"
+line "90 days left" "$work/c90.pem" 30 INFO "89 90"
+line "cannot be read" "$work/none.pem" 30 WARN None
 kmip_cert_report "$work/c90.pem"
 [ "$CERT_DAYS_LEFT" -ge 89 ] && [ "$CERT_DAYS_LEFT" -le 90 ] || { echo "FAIL: days left of the 90 day certificate is $CERT_DAYS_LEFT"; fail=1; }
 printf 'not a certificate\n' > "$work/bad.pem"

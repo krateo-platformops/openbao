@@ -1,0 +1,56 @@
+{{- if and (not (include "openbao.csrOnly" .)) .Values.backup.enabled .Values.backup.s3.requireLogin }}
+{{- $fn := include "openbao.fullname" . -}}
+# Runs BEFORE the install or upgrade: no new store without the login of its backup. It has no ServiceAccount token and no rights: the
+# Secret and the mark of an initialised store are optional volumes, so a missing one is an empty directory. With the mark it never fails.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-needs-backup-login
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-9"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "openbao.clientLabels" . | nindent 8 }}
+        app.kubernetes.io/component: backup-login
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- include "openbao.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: check
+          image: {{ include "openbao.toolsImage" . | quote }}
+          imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+          command: [sh, -c]
+          args: [{{ .Files.Get "files/backup-login.sh" | quote }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: LOGIN_SECRET, value: {{ include "openbao.backupLoginSecret" . | quote }}}
+            - {name: NS, value: {{ .Release.Namespace | quote }}}
+            {{- if .Values.backup.s3.login.enabled }}
+            - {name: SOURCE, value: {{ printf "%s in namespace %s" .Values.backup.s3.login.source.secretName .Values.backup.s3.login.source.namespace | quote }}}
+            {{- end }}
+          volumeMounts:
+            - {name: login, mountPath: /login, readOnly: true}
+            - {name: mark, mountPath: /mark, readOnly: true}
+      volumes:
+        - name: login
+          secret: {secretName: {{ include "openbao.backupLoginSecret" . | quote }}, optional: true}
+        - name: mark
+          configMap: {name: {{ include "openbao.initMark" . | quote }}, optional: true}
+{{- end }}

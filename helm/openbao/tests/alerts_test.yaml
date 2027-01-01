@@ -50,8 +50,9 @@ tests:
       - failedTemplate: {}
   - it: the missing line Alert has a switch of its own
     set: {alerts.enabled: true, alerts.silentEnabled: false}
+    documentIndex: 0
     asserts:
-      - hasDocuments: {count: 1}
+      - hasDocuments: {count: 2}
       - matchRegex: {path: spec.where, pattern: "IN \\('problem', 'unknown'\\)"}
   - it: without the status job there is no line to read, so it is refused
     set: {alerts.enabled: true, status.enabled: false}
@@ -94,7 +95,24 @@ tests:
     asserts:
       - matchRegex: {path: spec.where, pattern: "INTERVAL 180000 SECOND$"}
       - matchRegex: {path: spec.description, pattern: "180000 seconds"}
-  - it: without backups there are the two other Alerts only
+  - it: without backups there are the other Alerts only
     set: {alerts.enabled: true}
+    asserts:
+      - hasDocuments: {count: 3}
+  - it: the client certificate of a KMIP service has an Alert on a line of its own
+    set: {alerts.enabled: true, unseal.kmip.clientCertificate.warnDays: 45}
+    documentIndex: 2
+    asserts:
+      - equal: {path: metadata.name, value: openbao-certificate}
+      - matchRegex: {path: spec.where, pattern: "JSONExtractString\\(Body, 'msg'\\) = 'openbao client certificate' AND JSONExtractString\\(Body, 'level'\\) = 'WARN'"}
+      - matchRegex: {path: spec.where, pattern: "'krateo-system' AND ResourceAttributes\\['telemetry.source'\\] = ''$"}
+      - notMatchRegex: {path: spec.where, pattern: "(?i)select"}
+      - matchRegex: {path: spec.description, pattern: "fewer than 45 days"}
+      - equal: {path: spec.interval, value: 5m}
+      - equal: {path: spec.consecutiveWindows, value: 2}
+      - equal: {path: spec.thresholdType, value: above}
+  - it: other seals have no such certificate
+    values: [../ci/values-gcpckms.yaml]
+    set: {alerts.enabled: true, unseal.mode: gcpckms}
     asserts:
       - hasDocuments: {count: 2}

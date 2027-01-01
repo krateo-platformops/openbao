@@ -2,16 +2,19 @@
 
 ## 0.3.1
 
-Without `backup.enabled` nothing but the script ConfigMap changes, and the Alerts where `alerts.enabled` is on. No update restarts a server. With it the status job
+Without `backup.enabled` nothing but the script ConfigMap changes, and the Alerts (one more with `unseal.mode: kmip`) where `alerts.enabled` is on. No update restarts a server. With it the status job
 gets one more container and the right to read one CronJob.
 
 ### Added
 
 - **The time of the last successful backup.** With `backup.enabled` the status line carries `last_backup` and the status ConfigMap `lastBackup`: a UTC time, `never` (the line then also has `backup_cronjob_created`), or `unknown` when the job could not read it. The status job may read exactly the CronJob `<release>-snapshot` for it, nothing else.
 - **An Alert on it.** With `backup.enabled` and `alerts.enabled` a third Alert, `<release>-backup-old`, fires when the last successful backup is older than `alerts.backupMaxAgeSeconds` (default 13 hours, a bit more than twice the default schedule), when there is still none that long after the backup CronJob was created, or when the job could not find out. **If you set `backup.schedule` to more than every 6 hours, raise the value.** A new installation is quiet until its first backup is overdue.
+- **`backup.s3.login`** (default off): the login of the backup bucket is copied from a Secret of another namespace. The chart makes a ServiceAccount, a SecretStore and an ExternalSecret in the release namespace and no right; the owner of the other namespace gives it. Needs the External Secrets Operator.
+- **`backup.s3.requireLogin`** (default off): no new store is made before the login of its backup is there, and a Job's log says what is missing. A store that is already initialised is never held up.
+- **An Alert on the client certificate.** With `unseal.mode: kmip` and `alerts.enabled` the Alert `<release>-certificate` fires below `unseal.kmip.clientCertificate.warnDays` days. The status job prints one more JSON line for it.
 - **`backup.s3.region`** (default empty, as before): the region the backup's requests are signed for. Set it for an S3 compatible store that checks the region.
 - **`storage.protectFromDeletion`** (default off): an admission policy refuses to delete the volume claims of this release and its namespace. It stays after `helm uninstall` and after switching it off, on purpose; the README says how an administrator removes it. While it is there, helm refuses the same release name in another namespace, which would be a new, empty store.
-- `hack/test-alerts.sh` evaluates the Alerts in a real ClickHouse, and `hack/e2e-rollout.sh` has the steps `backup`, `stopped`, `retained` and `phaseone`: a restore from the chart's own backup, a backup that stops, a store that comes back from kept volumes, and the way back to the first phase of the certificate request.
+- `hack/test-alerts.sh` evaluates the Alerts in a real ClickHouse, and `hack/e2e-rollout.sh` has the steps `backup`, `stopped`, `retained`, `phaseone`, `login` and `certificate`: a restore from the chart's own backup, a backup that stops, a store that comes back from kept volumes, and the way back to the first phase of the certificate request.
 
 ### Changed
 

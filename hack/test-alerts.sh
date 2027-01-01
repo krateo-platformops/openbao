@@ -1,5 +1,5 @@
 #!/bin/sh
-# The three Alerts on status lines in every state, evaluated by a real ClickHouse. Needs helm, docker and jq; no cluster.
+# The Alerts on status lines in every state, evaluated by a real ClickHouse. Needs helm, docker and jq; no cluster.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 c=$("$here/hack/stamp.sh"); t=$(mktemp -d)
@@ -15,6 +15,9 @@ check() { # NAME ALERT EXPECTED < lines
   got=$(sh "$here/hack/alert-fires.sh" "$t/alerts.yaml" "openbao-$2" ns 2> "$t/err") || got="no answer ($(tr '\n' ' ' < "$t/err" | cut -c1-200))"
   if [ "$got" = "$3" ]; then echo "ok   $2, $1: $got"; else echo "FAIL $2, $1: $got, expected $3"; : > "$t/failed"; fi
 }
+helm template openbao "$c" -n ns -f "$c/ci/values-kmip.yaml" --set alerts.enabled=true -s templates/alerts.yaml > "$t/kmip.yaml" </dev/null
+awk '/^---/{d=$0 ORS; next} {d=d $0 ORS} /^  name: openbao-certificate$/{on=1} on{printf "%s", d; d=""}' "$t/kmip.yaml" >> "$t/alerts.yaml"
+cert() { printf '%s\t{"time":"x","level":"%s","msg":"openbao client certificate","days_left":%s,"warn_days":30,"not_after":"x"}\n' "$1" "$2" "$3"; }
 two() { line 60 ok "$1"; line 360 ok "$2"; }   # the two newest runs, newest first
 fresh=$(at 3600); late=$(at 46000); old=$(at 47400)
 two "$fresh" "$fresh" | check "a fresh backup" backup-old quiet
@@ -39,6 +42,13 @@ two "never $old" "never $old" | check "a missing backup is not a closed store" s
 { line 60 ok "$fresh"; line 360 problem "$fresh"; } | check "one bad run" sealed quiet
 { line 60 problem "$fresh"; line 360 ok "$fresh"; line 660 problem "$fresh"; } | check "bad, good, bad" sealed quiet
 { line 60 problem "$fresh"; line 90 problem "$fresh"; line 360 ok "$fresh"; } | check "two bad lines in one window" sealed quiet
+{ cert 60 WARN 29; cert 360 WARN 29; } | check "fewer days than the limit" certificate fires
+{ cert 60 WARN null; cert 360 WARN -1; } | check "expired, or not readable" certificate fires
+{ cert 60 INFO 31; cert 360 INFO 31; } | check "enough days" certificate quiet
+{ cert 60 INFO 364; cert 360 WARN 29; } | check "renewed" certificate quiet
+{ line 60 problem "$old"; line 360 problem "$old"; } | sed 's/INFO/WARN/' | check "bad status lines are not about the certificate" certificate quiet
+{ cert 60 WARN 29; cert 360 WARN 29; } | check "the certificate is not a closed store" sealed quiet
+{ cert 60 INFO 364; cert 360 INFO 364; } | check "a certificate line is no status line" status-silent fires
 LINES_NAMESPACE=other; export LINES_NAMESPACE
 { line 60 problem "$old"; line 360 problem "$old"; } | check "bad lines of another namespace" sealed quiet
 two "$old" "$old" | check "old backups of another namespace" backup-old quiet

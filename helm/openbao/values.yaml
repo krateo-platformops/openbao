@@ -344,6 +344,17 @@ backup:
     # backup.serviceAccountAnnotations is set (a role for the snapshot ServiceAccount) or ambientIdentity is true.
     credentialsSecretName: ""
     ambientIdentity: false      # true: the identity the platform gives the snapshot pod, chosen explicitly
+    # Instead of credentialsSecretName: the login is copied from one Secret of another namespace (needs the External Secrets Operator).
+    # Creates a ServiceAccount, a SecretStore and an ExternalSecret, all named <fullname>-backup-login, in the release namespace and
+    # nowhere else. The owner of the source namespace must let that ServiceAccount get this one Secret.
+    login:
+      enabled: false
+      source: {namespace: "", secretName: "", accessKeyIdKey: AWS_ACCESS_KEY_ID, secretAccessKeyKey: AWS_SECRET_ACCESS_KEY}
+      refreshInterval: 1h       # a changed login reaches the first backup after this time
+    # true: a NEW store is not made before the login's Secret is complete; the release stops and says what is missing. A store that
+    # is already initialised is never held up. Together with login.enabled only for the two phases of unseal.kmip.csr: a new
+    # store installed in one step is checked before its login can be copied, and never gets past that.
+    requireLogin: false
 
 # Optional Kubernetes KMS v2 plugin artifacts for apiserver Secret encryption on CONTROLLED clusters only (the operator
 # configures the apiserver). Unavailable on GKE/EKS/AKS control planes. The plugin is a Vault-targeted third-party

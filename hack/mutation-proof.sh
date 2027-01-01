@@ -143,6 +143,9 @@ mutate "backup: never counts from the CronJob" alerts_test.yaml templates/alerts
 mutate "backup: the age is the value's"      alerts_test.yaml templates/alerts.yaml 'SECOND" $line (int .Values.alerts.backupMaxAgeSeconds)' 'SECOND" $line 46800'
 mutate "alerts: the status job must be on"   alerts_test.yaml templates/alerts.yaml '{{- if not .Values.status.enabled -}}' '{{- if false -}}'
 mutate "alerts: another schedule is refused" alerts_test.yaml templates/alerts.yaml '{{- if ne (toString .Values.status.schedule) "*/5 * * * *" -}}' '{{- if false -}}'
+mutate "alerts: a certificate that is fine"  alerts_test.yaml templates/alerts.yaml "= 'openbao client certificate' AND JSONExtractString(Body, 'level') = 'WARN'" "= 'openbao client certificate'"
+mutate "login: no second source"             backup_login_test.yaml templates/_helpers.tpl '{{- if $s3.credentialsSecretName -}}{{ fail "backup.s3: set' '{{- if false -}}{{ fail "backup.s3: set'
+mutate "login: the check is before the store" backup_login_test.yaml templates/backup-login-check.yaml 'pre-install,pre-upgrade' 'post-install,post-upgrade'
 mutate "alerts: the window is the value's"   alerts_test.yaml templates/alerts.yaml 'div (int .Values.alerts.silentAfterSeconds) 60' 'div 900 60'
 mutate "backup: the right names one CronJob" $LB templates/rbac.yaml 'resourceNames: [{{ printf "%s-snapshot" $fn | quote }}]' 'resourceNames: []'
 mutate "backup: no right without backups"    $LB templates/rbac.yaml '{{- if .Values.backup.enabled }}
@@ -186,6 +189,24 @@ csr_mutate "csr script: private key is refused"    verify.sh '*"PRIVATE KEY"*)' 
 csr_mutate "csr script: an existing Secret is kept" publish.sh 'if grep -q "(AlreadyExists)" "$err"; then' 'if false; then'
 csr_mutate "csr script: the key file is removed"   publish.sh '  rm -f "$W/key.pem"
   kubectl create configmap' '  kubectl create configmap'
+
+# the check for the backup login
+sh "$here/hack/test-backup-login.sh" >/dev/null 2>&1 || { echo "FAIL control: test-backup-login.sh"; exit 1; }
+login_mutate() {
+  m="$work/login.sh"
+  OLD=$2 NEW=$3 python3 - "$here/helm/openbao/files/backup-login.sh" "$m" <<'PY' || { echo "FAIL $1: mutation did not apply exactly once"; fail=1; return 0; }
+import os, sys
+s = open(sys.argv[1]).read()
+old, new = os.environ["OLD"], os.environ["NEW"]
+if s.count(old) != 1:
+    sys.exit(1)
+open(sys.argv[2], "w").write(s.replace(old, new))
+PY
+  if BACKUP_LOGIN="$m" sh "$here/hack/test-backup-login.sh" >/dev/null 2>&1; then echo "FAIL $1: test-backup-login.sh still passes"; fail=1; else echo "killed: $1"; fi
+}
+login_mutate "login: an empty value is missing" '[ -s "$LOGIN_DIR/$k" ]' '[ -e "$LOGIN_DIR/$k" ]'
+login_mutate "login: a running store goes on"   '[ -n "$(ls "$MARK_DIR" 2>/dev/null)" ]' 'false'
+login_mutate "login: a new store waits"         'exit 1' 'exit 0'
 
 # the expiry check itself: disabling the threshold, or reading the wrong value, must fail hack/test-certcheck.sh
 control_lib="$here/helm/openbao/files/kmip-cert.sh"

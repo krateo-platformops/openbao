@@ -1,0 +1,48 @@
+{{- if and .Values.backup.enabled .Values.backup.s3.login.enabled }}
+{{- include "openbao.validateBackupLogin" . }}
+{{- $n := include "openbao.backupLogin" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $l := .Values.backup.s3.login -}}
+# The login of the backup bucket, copied from one Secret of another namespace by the External Secrets Operator. Rendered in the first
+# phase of unseal.kmip.csr too, so that it is there before the store. The right to read that Secret is NOT given here: whoever owns the
+# source namespace lets this ServiceAccount get it (README).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $n }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: {{ $n }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: {{ $l.source.namespace | quote }}
+      server:
+        caProvider: {type: ConfigMap, name: kube-root-ca.crt, key: ca.crt}
+      auth:
+        serviceAccount: {name: {{ $n | quote }}}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $n }}
+  namespace: {{ $ns }}
+  labels: {{- include "openbao.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $l.refreshInterval | quote }}
+  secretStoreRef: {kind: SecretStore, name: {{ $n | quote }}}
+  # Retain: when the source cannot be read any more, the last login stays and the backups go on with it
+  target: {name: {{ $n | quote }}, creationPolicy: Owner, deletionPolicy: Retain}
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef: {key: {{ $l.source.secretName | quote }}, property: {{ $l.source.accessKeyIdKey | quote }}}
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef: {key: {{ $l.source.secretName | quote }}, property: {{ $l.source.secretAccessKeyKey | quote }}}
+{{- end }}

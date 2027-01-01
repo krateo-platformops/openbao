@@ -85,7 +85,7 @@ that is why the old certificate must remain valid until the rollout has finished
 *Expiry visibility.* In mode `kmip` the status Job mounts only the certificate key of the client Secret (`certKey`, the private
 key is not projected into that pod), writes `kmipClientCertNotAfter` and `kmipClientCertDaysLeft` into the status
 ConfigMap, and then **fails the Job** when fewer than `unseal.kmip.clientCertificate.warnDays` (default 30) days are left,
-with a message that names the expiry date. That failure shows as a failed Job and in the Job's logs; it never touches the
+with a message that names the expiry date. Before that it prints one JSON line, `"msg":"openbao client certificate"`, which the Alert `<fullname>-certificate` reads: level `WARN` from the same limit on. That failure shows as a failed Job and in the Job's logs; it never touches the
 servers, and a healthy unsealed OpenBao keeps serving. An expired certificate matters at the next restart: a pod that
 restarts cannot unseal, so renew and roll before the date. Rotation order, as above: replace the Secret (cert-manager does it
 on renewal), then restart one pod at a time and check each unseals before the next; the old certificate must stay valid
@@ -133,7 +133,9 @@ phases, so nobody has to create or see the key.
 - *Getting out when the request ConfigMap is lost* (the Secret exists, `<name>-csr` does not): the Job cannot rebuild the request from the key
   without reading the Secret, which it may not do, so it fails with that message. If nothing uses the key yet, delete the Secret `<name>` and
   run phase 1 again; if something does, restore the ConfigMap from a copy of the request you kept.
-- *Renewal*: the running release keeps its servers, so do not switch phase 1 on in it. Install a second throwaway release of the chart in
+- *Renewal for the same key*: have the published request signed again, then `helm upgrade` with the new certificate; the checksum restarts the
+  pods one at a time. Also possible after the expiry: a server that stayed closed opens with it.
+- *Renewal with a new key*: the running release keeps its servers, so do not switch phase 1 on in it. Install a second throwaway release of the chart in
   the same namespace with `csr.enabled`, a **new** `clientSecretRef.name` and nothing else (phase 1 renders no server), sign its request,
   then `helm upgrade` the real release with the new name and certificate; the pods read the files at start, so roll them one at a time as
   in the rotation above. Then `helm uninstall` the throwaway release (the Secret and ConfigMap it created are not part of it).
@@ -153,7 +155,7 @@ credential-looking setting that is really a file path is expressed with `secretF
 platform gives the pod. It is now refused at render unless one of these is set: `gcpckms` `gcpServiceAccount` or
 `credentialsSecretRef.name`; `awskms` `roleArn` or `credentialsSecretRef.name`; `azurekeyvault` `clientId` or
 `clientSecretRef.name`; or, to choose the platform identity deliberately, `ambientIdentity: true` on that mode. The S3
-backup follows the same rule through `backup.s3.credentialsSecretName`, `backup.serviceAccountAnnotations` or
+backup follows the same rule through `backup.s3.credentialsSecretName`, `backup.s3.login`, `backup.serviceAccountAnnotations` or
 `backup.s3.ambientIdentity: true`.
 
 ## What is hosting specific, and what is not
@@ -446,9 +448,15 @@ the KMIP port to any destination (give it cidrs or namespaces to narrow it), and
 `backup.enabled` (default `false`) runs a CronJob using the upstream `openbao-snapshot-agent` image: it logs in with Kubernetes auth
 (role `snapshot`, created at init, read-only on `sys/storage/raft/snapshot`), takes a raft snapshot, uploads it to
 the S3-compatible bucket in `backup.s3.*`, and expires old snapshots after `backup.s3.expireDays`. `backup.s3.region` is the region the requests are signed for; without it the client asks the store, and a store that checks the region strictly or does not answer refuses the upload. S3 credentials come
-from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) or from
+from `backup.s3.login` (copied from a Secret of another namespace, below), from `backup.s3.credentialsSecretName` (an existing Secret with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`) or from
 workload identity through `backup.serviceAccountAnnotations`. A snapshot holds encrypted data: restoring it needs the same
 seal key, so back the seal key up by the provider's means too. Test a restore before relying on it.
+
+`backup.s3.login` renders a ServiceAccount, a namespaced SecretStore and an ExternalSecret, and no Role: a right in another namespace is for its
+owner to give. `deletionPolicy: Retain` keeps a login that works when its source is unreadable. The objects are part of the first phase of
+`unseal.kmip.csr`, because `backup.s3.requireLogin` checks in a hook, before the release's own objects. That Job mounts the Secret and the
+mark of an initialised store as optional volumes, so it needs no right at all. The mark decides: a new store waits for the login, an
+initialised one never does.
 
 The status job reports when the last backup succeeded, from the CronJob's own `status.lastSuccessfulTime`: a container with kubectl
 reads it before the one that prints the line, because the OpenBao image has no kubectl. Its Role names that one CronJob (`get`,

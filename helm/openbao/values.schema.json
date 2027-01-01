@@ -1400,6 +1400,42 @@
             "ambientIdentity": {
               "type": "boolean",
               "description": "true: use the identity the platform gives the snapshot pod; refused otherwise."
+            },
+            "login": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "secretName": {
+                      "type": "string"
+                    },
+                    "accessKeyIdKey": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "secretAccessKeyKey": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "refreshInterval": {
+                  "type": "string",
+                  "pattern": "^([0-9]+(s|m|h))+$"
+                }
+              }
+            },
+            "requireLogin": {
+              "type": "boolean"
             }
           }
         }

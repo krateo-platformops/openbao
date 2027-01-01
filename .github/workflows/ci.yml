@@ -37,5 +37,5 @@ jobs:
       - uses: actions/checkout@v7
       - name: shellcheck the job scripts and the test scripts
         run: |
-          shellcheck -s sh -S warning helm/openbao/files/*.sh hack/stamp.sh hack/mutation-proof.sh hack/test-certcheck.sh hack/test-csr.sh hack/test-status.sh hack/test-alerts.sh hack/alert-fires.sh hack/test-mark.sh hack/test-selfinit-start.sh hack/test-audit-example.sh helm/openbao/files/kmip-cert.sh helm/openbao/files/csr/*.sh
+          shellcheck -s sh -S warning helm/openbao/files/*.sh hack/stamp.sh hack/mutation-proof.sh hack/test-certcheck.sh hack/test-backup-login.sh hack/test-csr.sh hack/test-status.sh hack/test-alerts.sh hack/alert-fires.sh hack/test-mark.sh hack/test-selfinit-start.sh hack/test-audit-example.sh helm/openbao/files/kmip-cert.sh helm/openbao/files/csr/*.sh
           shellcheck -s bash -S warning hack/test.sh hack/e2e.sh hack/e2e-lib.sh hack/e2e-rollout.sh

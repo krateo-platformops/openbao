@@ -18,7 +18,8 @@ if [ -n "${KMIP_CERT_FILE:-}" ]; then
   kmip_cert_report "$KMIP_CERT_FILE" || true
   echo "kmipClientCertNotAfter=$CERT_NOT_AFTER" >> /out/status.env
   echo "kmipClientCertDaysLeft=$CERT_DAYS_LEFT" >> /out/status.env
-  kmip_cert_verdict "${KMIP_WARN_DAYS:?}" > /out/kmip-verdict || verdict=1
+  kmip_cert_line "${KMIP_WARN_DAYS:?}"
+  kmip_cert_verdict "$KMIP_WARN_DAYS" > /out/kmip-verdict || verdict=1
 fi
 # the second administration sign-in pins the cluster's ServiceAccount signing public keys: say when they no longer match
 pin=off

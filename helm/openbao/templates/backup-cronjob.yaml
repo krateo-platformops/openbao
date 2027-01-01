@@ -57,7 +57,7 @@ spec:
                 capabilities: {drop: [ALL]}
               envFrom:
                 - configMapRef: {name: {{ $fn }}-snapshot}
-              {{- with $s3.credentialsSecretName }}
+              {{- with include "openbao.backupLoginSecret" . }}
               env:
                 - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: AWS_ACCESS_KEY_ID}}}
                 - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: AWS_SECRET_ACCESS_KEY}}}
