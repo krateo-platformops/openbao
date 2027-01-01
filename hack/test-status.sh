@@ -57,6 +57,8 @@ if grep -q '^lastBackup=' "$t/out/status.env"; then echo "FAIL backups off: the 
 # files/last-backup.sh: never only if the CronJob was read
 cat > "$t/bin/kubectl" <<'FAKE'
 #!/bin/sh
+# as the real one in a pod: an option that changes the connection makes it ask localhost instead of the cluster
+case " $* " in *" --request-timeout"*|*" --server"*) echo 'The connection to the server localhost:8080 was refused' >&2; exit 1 ;; esac
 case "$ANSWER" in
   refused) echo 'Error from server (Forbidden): cronjobs.batch "rel-snapshot" is forbidden' >&2; exit 1 ;;
   absent) echo 'Error from server (NotFound): cronjobs.batch "rel-snapshot" not found' >&2; exit 1 ;;

@@ -57,7 +57,7 @@ mutate "custom: chart-owned env names"      custom_refusals_test.yaml $H '{{- if
 mutate "gcpckms: explicit identity"         identity_test.yaml $H '{{- if not (or $u.credentialsSecretRef.name $u.gcpServiceAccount $u.ambientIdentity) -}}' '{{- if false -}}'
 mutate "awskms: explicit identity"          identity_test.yaml $H '{{- if not (or $u.credentialsSecretRef.name $u.roleArn $u.ambientIdentity) -}}' '{{- if false -}}'
 mutate "azurekeyvault: explicit identity"   identity_test.yaml $H '{{- if not (or $u.clientSecretRef.name $u.clientId $u.ambientIdentity) -}}' '{{- if false -}}'
-mutate "backup: explicit identity"          identity_backup_refusal_test.yaml $H '{{- if not (or $s3.credentialsSecretName .Values.backup.serviceAccountAnnotations $s3.ambientIdentity) -}}' '{{- if false -}}'
+mutate "backup: explicit identity"          identity_backup_refusal_test.yaml $H '{{- if not (or $s3.credentialsSecretName $s3.login.enabled .Values.backup.serviceAccountAnnotations $s3.ambientIdentity) -}}' '{{- if false -}}'
 mutate "gcpckms: a credential counts"       identity_test.yaml $H '(or $u.credentialsSecretRef.name $u.gcpServiceAccount $u.ambientIdentity)' '(or $u.gcpServiceAccount $u.ambientIdentity)'
 mutate "egress: policy type follows the switch" networkpolicy_test.yaml templates/networkpolicy.yaml 'policyTypes: [Ingress{{ if .Values.networkPolicy.egress.enabled }}, Egress{{ end }}]' 'policyTypes: [Ingress]'
 mutate "egress: KMIP port from the endpoint" networkpolicy_test.yaml templates/networkpolicy.yaml '(regexFind ":[0-9]+$" .Values.unseal.kmip.endpoint)' '(regexFind ":5696$" .Values.unseal.kmip.endpoint)'
@@ -207,6 +207,13 @@ PY
 login_mutate "login: an empty value is missing" '[ -s "$LOGIN_DIR/$k" ]' '[ -e "$LOGIN_DIR/$k" ]'
 login_mutate "login: a running store goes on"   '[ -n "$(ls "$MARK_DIR" 2>/dev/null)" ]' 'false'
 login_mutate "login: a new store waits"         'exit 1' 'exit 0'
+
+# the time of the last backup: with this option kubectl does not reach the cluster from a pod, so the time would always be unknown
+sh "$here/hack/test-status.sh" >/dev/null 2>&1 || { echo "FAIL control: test-status.sh"; exit 1; }
+sed 's/get cronjob "$CRONJOB"/& --request-timeout=10s/' "$here/helm/openbao/files/last-backup.sh" > "$work/last.sh"
+if cmp -s "$work/last.sh" "$here/helm/openbao/files/last-backup.sh"; then echo "FAIL last backup: mutation did not apply"; fail=1
+elif LAST_BACKUP="$work/last.sh" sh "$here/hack/test-status.sh" >/dev/null 2>&1; then echo "FAIL last backup: test-status.sh still passes"; fail=1
+else echo "killed: last backup: asks the cluster, not localhost"; fi
 
 # the expiry check itself: disabling the threshold, or reading the wrong value, must fail hack/test-certcheck.sh
 control_lib="$here/helm/openbao/files/kmip-cert.sh"
