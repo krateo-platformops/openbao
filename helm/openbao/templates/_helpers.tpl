@@ -6,6 +6,15 @@
 {{- end -}}
 {{- end -}}
 
+{{/* Name of an object that other releases can meet: a cluster-wide one, or one in another namespace. args: root, suffix.
+<namespace>-<fullname>, cut to length, then a hash of both. The hash is always there: joined with "-" alone, a/b-c and a-b/c would be
+one name. Two releases must never share such an object: a controller that installs with helm's take-ownership lets each of them
+take it from the other. At most 63 characters with a suffix of up to 15. */}}
+{{- define "openbao.sharedName" -}}
+{{- $root := index . 0 -}}{{- $fn := include "openbao.fullname" $root -}}{{- $ns := $root.Release.Namespace -}}
+{{- printf "%s-%s-%s" (printf "%s-%s" $ns $fn | trunc 38 | trimSuffix "-") (printf "%s/%s" $ns $fn | sha256sum | trunc 8) (index . 1) -}}
+{{- end -}}
+
 {{- define "openbao.labels" -}}
 app.kubernetes.io/name: openbao
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -71,7 +80,6 @@ RBAC render. Empty otherwise. Every other template starts with `if not (include 
 {{- $u := .Values.unseal.kmip -}}
 {{- if not $u.clientSecretRef.name -}}{{ fail "unseal.kmip.csr.enabled needs unseal.kmip.clientSecretRef.name: it names the Secret the request Job creates (the private key) and the request ConfigMap <name>-csr" }}{{- end -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $u.clientSecretRef.name) -}}{{ fail "unseal.kmip.clientSecretRef.name must be a valid Secret name (lower case letters, digits, - and .)" }}{{- end -}}
-{{- if gt (len (printf "%s-%s-kmip-csr" (include "openbao.fullname" .) .Release.Namespace)) 63 -}}{{ fail (printf "the request admission policy name %s-%s-kmip-csr is longer than 63 characters: use a shorter release name, fullnameOverride or namespace" (include "openbao.fullname" .) .Release.Namespace) }}{{- end -}}
 {{- if gt (len $u.clientSecretRef.name) 240 -}}{{ fail "unseal.kmip.clientSecretRef.name is too long: the request ConfigMap adds -csr" }}{{- end -}}
 {{- if not (and $u.clientSecretRef.certKey $u.clientSecretRef.keyKey) -}}{{ fail "unseal.kmip.csr.enabled: unseal.kmip.clientSecretRef.certKey and keyKey must name the Secret keys of the certificate and the private key" }}{{- end -}}
 {{- if eq $u.clientSecretRef.certKey $u.clientSecretRef.keyKey -}}{{ fail "unseal.kmip.clientSecretRef.certKey and keyKey must differ" }}{{- end -}}

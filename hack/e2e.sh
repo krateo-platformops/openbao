@@ -539,7 +539,7 @@ kubectl get job openbao-kmip-csr -n "$NS_L" >/dev/null 2>&1 && fail "L: the requ
 kubectl get job openbao-kmip-cert -n "$NS_L" >/dev/null 2>&1 && fail "L: the install hook Job is still there"
 if kubectl get sa -n "$NS_L" -o name | grep -q 'kmip-c'; then fail "L: a request ServiceAccount is still there"; fi
 if kubectl get role,rolebinding -n "$NS_L" -o name | grep -q 'kmip-c'; then fail "L: request RBAC is still there"; fi
-[ -z "$(kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding -o name | grep "openbao-$NS_L-kmip" || true)" ] || fail "L: a request admission policy is still there"
+[ -z "$(kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding -o name | grep -E "/$NS_L-openbao-[0-9a-f]{8}-kmip-csr$" || true)" ] || fail "L: a request admission policy is still there"
 log "L: the request Job, its ServiceAccounts, RBAC and admission policies are gone"
 if kubectl get cm -n "$NS_L" -o yaml | grep -q 'PRIVATE KEY'; then fail "L: a private key is in a ConfigMap after phase 2"; fi
 

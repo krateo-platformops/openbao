@@ -2,11 +2,11 @@
 {{- /* Refuses to delete the volume claims of this release, by their exact names, and the release namespace. Cluster-scoped, and
 kept by `helm uninstall` on purpose (resource-policy keep): the claims outlive the release, so the rule has to as well.
 Switching the value off leaves it in place too; an administrator removes it by hand (README, "Keeping the volumes").
-The name carries no namespace: helm refuses to install the same release into another namespace while the rule of the first one is
-there, instead of starting a new, empty store next to it. */ -}}
+Each store has a rule of its own, named after its namespace and release, so that a second store cannot take it away. It does NOT stop
+the same release in another namespace: that is a new, empty store with a rule of its own. */ -}}
 {{- $fn := include "openbao.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
-{{- $name := printf "%s-keep-store" $fn -}}
+{{- $name := include "openbao.sharedName" (list . "keep-store") -}}
 {{- $claims := list -}}
 {{- range $i := until (int .Values.replicas) -}}{{- $claims = append $claims (printf "'data-%s-%d'" $fn $i) -}}{{- end -}}
 apiVersion: admissionregistration.k8s.io/v1
@@ -14,6 +14,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ $name }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+    openbao-store-namespace: {{ $ns | quote }}
   annotations:
     helm.sh/resource-policy: keep
 spec:
@@ -38,6 +39,7 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ $name }}
   labels: {{- include "openbao.labels" . | nindent 4 }}
+    openbao-store-namespace: {{ $ns | quote }}
   annotations:
     helm.sh/resource-policy: keep
 spec:

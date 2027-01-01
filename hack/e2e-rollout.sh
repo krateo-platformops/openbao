@@ -955,6 +955,9 @@ step_stopped() {
 
 volumes_of() { kubectl get pv -o json | jq -r --arg ns "$1" '.items[] | select(.spec.claimRef.namespace == $ns) | .metadata.name + " " + .spec.claimRef.name + " " + .status.phase' | sort -k2; }
 # by_rule WORDS command...: the command is refused, and with the chart's own message
+# the two objects of the rule that keeps the store in NS, and their removal as in the README
+rule_of() { kubectl get "${2:-validatingadmissionpolicy,validatingadmissionpolicybinding}" -l "app.kubernetes.io/instance=openbao,openbao-store-namespace=$1" -o name; }
+rule_remove() { [ "$(rule_of "$1" | wc -l)" -eq 2 ] && kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy -l "app.kubernetes.io/instance=openbao,openbao-store-namespace=$1" >/dev/null; }
 by_rule() { local o w=$1; shift; o=$("$@" 2>&1) && return 1; case "$o" in *"$w holds the key store openbao"*) return 0;; esac; return 1; }
 step_retained() {
   local ns=$NS_R id before pv claim phase i
@@ -993,16 +996,18 @@ EOF
     log "retained: $1: the three claims and the namespace are refused, other claims and another namespace are not"
   }
   # the objects themselves: for a moment after their deletion the API server still refuses, so a refusal alone proves nothing
-  rule_stays() { kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding openbao-keep-store >/dev/null 2>&1 || fail "retained: $1: the rule is gone"; }
+  rule_stays() { [ "$(rule_of "$ns" | wc -l)" -eq 2 ] || fail "retained: $1: the rule is gone"; }
   protected "option on"
   [ "$(kubectl get pvc -n "$ns" -l app.kubernetes.io/name=openbao -o name | wc -l | tr -d ' ')" = 3 ] || fail "retained: control: the label does not name the three claims"
-  log "retained: the same release in another namespace is refused, nothing of it is created"
-  store_namespace "$ns-elsewhere"
-  helm install openbao "$CHART" -n "$ns-elsewhere" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --dry-run=server >/dev/null 2>&1 || fail "retained: control: without the option the other namespace is refused too"
-  if helm install openbao "$CHART" -n "$ns-elsewhere" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --set storage.protectFromDeletion=true > "$WORK/r.out" 2>&1; then fail "retained: the same release was installed in another namespace: a second store"; fi
-  grep -q 'keep-store.*invalid ownership metadata' "$WORK/r.out" || { cat "$WORK/r.out"; fail "retained: control: refused for another reason"; }
-  [ -z "$(kubectl get statefulset,pvc,pod -n "$ns-elsewhere" -o name)" ] || fail "retained: the refused installation left servers or claims"
-  kubectl delete namespace "$ns-elsewhere" --wait=false >/dev/null
+  log "retained: the same release in another namespace is a second store with a rule of its own, and neither takes the other's"
+  stamp() { kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding -l "app.kubernetes.io/instance=openbao,openbao-store-namespace=$1" -o json | jq -r '.items[] | "\(.kind) \(.metadata.uid) \(.metadata.generation)"' | sort; }
+  i=$(stamp "$ns"); store_namespace "$ns-elsewhere"
+  helm install openbao "$CHART" -n "$ns-elsewhere" -f "$WORK/values-r.yaml" -f "$EXAMPLE" --set storage.protectFromDeletion=true --wait --timeout 15m > "$WORK/r.out" 2>&1 || { tail -n 5 "$WORK/r.out"; fail "retained: a second store next to the first one"; }
+  retry 60 by_rule "this claim" kubectl delete pvc data-openbao-0 -n "$ns-elsewhere" --dry-run=server || fail "retained: the second store's claim can be deleted"
+  [ "$(stamp "$ns")" = "$i" ] || fail "retained: the second store changed the rule of the first one"; protected "with a second store"
+  helm uninstall openbao -n "$ns-elsewhere" --wait >/dev/null; rule_remove "$ns-elsewhere" || fail "retained: the second store's rule cannot be removed as the README says"
+  rule_stays "the second store's rule removed"; protected "the second store's rule removed"
+  retry 60 kubectl delete namespace "$ns-elsewhere" --wait=false || fail "retained: without its rule the second namespace cannot be deleted"
   helm uninstall openbao -n "$ns" --wait >/dev/null
   rule_stays "after helm uninstall"; protected "after helm uninstall"
   # once for real, not as a dry run
@@ -1015,7 +1020,7 @@ EOF
   kubectl delete pvc data-openbao-3 unrelated -n "$ns" --wait=false >/dev/null; kubectl delete namespace "$ns-other" --wait=false >/dev/null
 
   log "retained: an administrator removes the rule, then the whole namespace is deleted"
-  kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy openbao-keep-store >/dev/null || fail "retained: the rule cannot be removed as the README says"
+  rule_remove "$ns" || fail "retained: the rule cannot be removed as the README says"
   retry 60 can_delete || fail "retained: the rule was removed but still refuses"
   before=$(volumes_of "$ns"); [ "$(echo "$before" | grep -c Bound)" = 3 ] || fail "retained: control: not three volumes: $before"
   kubectl delete namespace "$ns" --wait=true --timeout=300s >/dev/null || fail "retained: the namespace could not be deleted"
@@ -1050,10 +1055,10 @@ step_phaseone() {
   id=$(cluster_ids "$ns"); cp "$WORK/sig.der" "$WORK/p.der"
   phase_two() { helm upgrade openbao "$CHART" -n "$ns" -f "$WORK/values-i1.yaml" -f "$WORK/values-i2.yaml" -f "$EXAMPLE" --set-file unseal.kmip.csr.certificate="$WORK/i-cert.pem" --set storage.protectFromDeletion=true --wait --timeout 15m > "$WORK/p.out" 2>&1; }
   claims() { kubectl get pvc -n "$ns" -o json | jq -r '.items[] | select(.metadata.name | startswith("data-openbao-")) | [.metadata.name, .metadata.uid, .spec.volumeName, (.metadata.deletionTimestamp // "stays")] | join(" ")' | sort; }
-  trap 'kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy openbao-keep-store --ignore-not-found >/dev/null 2>&1 || true' EXIT
+  trap 'rule_remove "$NS_I" 2>/dev/null || true' EXIT
   phase_two || { tail -n 5 "$WORK/p.out"; fail "phaseone: helm upgrade with the rule"; }
   before=$(claims); [ "$(echo "$before" | grep -c ' stays$')" = 3 ] || fail "phaseone: control: not three claims: $before"
-  key=$(kubectl get secret kmip-client -n "$ns" -o jsonpath='{.metadata.uid} {.metadata.resourceVersion}'); rule=$(kubectl get validatingadmissionpolicy openbao-keep-store -o jsonpath='{.metadata.uid}')
+  key=$(kubectl get secret kmip-client -n "$ns" -o jsonpath='{.metadata.uid} {.metadata.resourceVersion}'); rule_uid() { kubectl get "$(rule_of "$ns" validatingadmissionpolicy)" -o jsonpath='{.metadata.uid}'; }; rule=$(rule_uid); [ -n "$rule" ] || fail "phaseone: control: no rule"
   for i in 0 1 2; do retry 60 by_rule "this claim" kubectl delete pvc "data-openbao-$i" -n "$ns" --dry-run=server || fail "phaseone: control: the rule does not refuse the claim of openbao-$i"; done
 
   log "phaseone: back to revision 1, the request only"
@@ -1069,7 +1074,7 @@ step_phaseone() {
 
   phase_two || { tail -n 5 "$WORK/p.out"; fail "phaseone: the second phase over claims and rule that stayed"; }
   [ "$(claims)" = "$before" ] || fail "phaseone: the second phase made new claims: $(claims)"
-  [ "$(kubectl get validatingadmissionpolicy openbao-keep-store -o jsonpath='{.metadata.uid}')" = "$rule" ] || fail "phaseone: the rule is not the one that stayed"
+  [ "$(rule_uid)" = "$rule" ] || fail "phaseone: the rule is not the one that stayed"
   proves_same phaseone "$ns" "$id" "$WORK/i.pem" "$WORK/p.der"
   log "phaseone: same claims, same cluster id, same key, the old signature verifies, a new one works"
 }

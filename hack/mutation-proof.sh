@@ -160,7 +160,10 @@ mutate "keep: off by default"                $K $KT 'and .Values.storage.protect
 mutate "keep: one namespace only"            $K $KT 'matchLabels: {"kubernetes.io/metadata.name": {{ $ns | quote }}}' 'matchLabels: {}'
 mutate "keep: every server's claim"          $K $KT 'until (int .Values.replicas)' 'until 3'
 mutate "keep: the namespace too"             $K $KT 'resources: ["persistentvolumeclaims", "namespaces"]' 'resources: ["persistentvolumeclaims"]'
-mutate "keep: one name in every namespace"   $K $KT 'printf "%s-keep-store" $fn' 'printf "%s-%s-keep-store" $fn $ns'
+mutate "keep: a rule of its own per namespace" $K $KT 'include "openbao.sharedName" (list . "keep-store")' 'printf "%s-keep-store" $fn'
+mutate "names: the hash keeps them apart"    $K templates/_helpers.tpl '(printf "%s/%s" $ns $fn | sha256sum | trunc 8)' '"00000000"'
+mutate "names: the cluster-wide binding"     jobs_test.yaml templates/rbac.yaml 'include "openbao.sharedName" (list . "auth-delegator")' 'printf "%s-auth-delegator" $fn'
+mutate "names: the Role at the consumers"    jobs_test.yaml templates/ca-job.yaml 'include "openbao.sharedName" (list . "ca")' 'printf "%s-ca" $fn'
 mutate "keep: the policy stays"              $K $KT '    helm.sh/resource-policy: keep
 spec:
   failurePolicy' '    helm.sh/resource-policy: delete

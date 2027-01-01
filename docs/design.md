@@ -471,7 +471,9 @@ with a bad line, and "no line" is one empty window. This holds only while the jo
 
 `storage.protectFromDeletion` is an admission policy and not a finalizer or an RBAC rule: it holds for every caller, also for
 the one who may do everything in the namespace, and it does not leave objects that hang in deletion. Names are
-compared exactly and the policy matches the release namespace by the label Kubernetes sets itself.
+compared exactly and the policy matches the release namespace by the label Kubernetes sets itself. Its name, like that of every object other releases
+can meet, holds namespace, release and a hash of both. A shared name would not stop a second store: helm refuses an object of another release only
+without `--take-ownership`, and a controller that installs with it lets the two releases take the rule from each other, each time leaving one store without it.
 
 **An older version of a backup.** In a bucket that keeps versions, a backup that was overwritten can be fetched by whoever may read versions (often
 only the bucket's owner): find it with `aws s3api list-object-versions --bucket <bucket> --prefix <path>`, then

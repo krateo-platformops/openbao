@@ -2,7 +2,7 @@
 
 ## 0.3.1
 
-Without `backup.enabled` nothing but the script ConfigMap changes, and the Alerts (one more with `unseal.mode: kmip`) where `alerts.enabled` is on. No update restarts a server. With it the status job
+Without `backup.enabled` nothing but the script ConfigMap and the names under "Changed" change, and the Alerts (one more with `unseal.mode: kmip`) where `alerts.enabled` is on. No update restarts a server. With it the status job
 gets one more container and the right to read one CronJob.
 
 ### Added
@@ -13,7 +13,7 @@ gets one more container and the right to read one CronJob.
 - **`backup.s3.requireLogin`** (default off): no new store is made before the login of its backup is there, and a Job's log says what is missing. A store that is already initialised is never held up.
 - **An Alert on the client certificate.** With `unseal.mode: kmip` and `alerts.enabled` the Alert `<release>-certificate` fires below `unseal.kmip.clientCertificate.warnDays` days. The status job prints one more JSON line for it.
 - **`backup.s3.region`** (default empty, as before): the region the backup's requests are signed for. Set it for an S3 compatible store that checks the region.
-- **`storage.protectFromDeletion`** (default off): an admission policy refuses to delete the volume claims of this release and its namespace. It stays after `helm uninstall` and after switching it off, on purpose; the README says how an administrator removes it. While it is there, helm refuses the same release name in another namespace, which would be a new, empty store.
+- **`storage.protectFromDeletion`** (default off): an admission policy refuses to delete the volume claims of this release and its namespace. It stays after `helm uninstall` and after switching it off, on purpose; the README says how an administrator removes it. Every store has its own rule, named after its namespace and release. It was in no release before this one, so there is nothing to migrate.
 - `hack/test-alerts.sh` evaluates the Alerts in a real ClickHouse, and `hack/e2e-rollout.sh` has the steps `backup`, `stopped`, `retained`, `phaseone`, `login` and `certificate`: a restore from the chart's own backup, a backup that stops, a store that comes back from kept volumes, and the way back to the first phase of the certificate request.
 
 - `hack/e2e-rollout.sh` ends with a search for secrets in the logs of every container that ran, also of Pods that are gone (`hack/log-secrets.py`), with planted ones as the control. The README says what the audit log on standard output holds in plain text and what only as a hash.
@@ -24,6 +24,7 @@ gets one more container and the right to read one CronJob.
 
 ### Changed
 
+- **The cluster-wide objects, and the Role in each consumer's namespace, have a new name: `<namespace>-<release>-<hash>-...`.** Joined without a hash, namespace `a` with release `b-openbao` and namespace `a-b` with release `openbao` shared one name. An update makes the new ClusterRoleBinding, Role and RoleBinding and removes the old ones. A long namespace is cut in the name and no longer refused with `unseal.kmip.csr`.
 - **Every Alert has the label `observability.krateo.io/analysis: "human"`:** a person looks into it, no automatic analysis.
 - **The Alerts are plain conditions on one status line,** without a query of their own, so an alert provider that accepts only those takes them in every namespace. Two bad runs in a row are now two windows of 5 minutes in a row. With `alerts.enabled` the chart therefore refuses `status.enabled: false` and any `status.schedule` but `*/5 * * * *`.
 - `alerts.silentAfterSeconds` takes 900 (the new default, until now 1200), 1800 or 3600. **If you have set another value, change it before you upgrade.** The Alert fires between one and two such lengths after the last line.
