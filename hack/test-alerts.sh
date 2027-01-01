@@ -4,7 +4,6 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 c=$("$here/hack/stamp.sh"); t=$(mktemp -d)
 helm template openbao "$c" -n ns -f "$c/ci/values-full.yaml" --set alerts.enabled=true -s templates/alerts.yaml > "$t/alerts.yaml" </dev/null
-rc=0
 at() { date -u -d "@$(($(date +%s) - $1))" +%FT%TZ; }   # the time that many seconds ago
 line() { # AGE STATUS LAST-BACKUP (- leaves the field out; "never TIME" also says when the CronJob was created)
   if [ "$3" = - ]; then b=; else b=",\"last_backup\":\"${3%% *}\""; fi
@@ -12,8 +11,9 @@ line() { # AGE STATUS LAST-BACKUP (- leaves the field out; "never TIME" also say
   printf '%s\t{"time":"x","level":"INFO","msg":"openbao status","status":"%s"%s}\n' "$1" "$2" "$b"
 }
 check() { # NAME ALERT EXPECTED < lines
-  got=$(sh "$here/hack/alert-fires.sh" "$t/alerts.yaml" "openbao-$2" ns) || got="no answer"
-  if [ "$got" = "$3" ]; then echo "ok   $2, $1: $got"; else echo "FAIL $2, $1: $got, expected $3"; rc=1; fi
+  # ClickHouse's own words are shown; a failure is kept in a file, because this runs in a pipe
+  got=$(sh "$here/hack/alert-fires.sh" "$t/alerts.yaml" "openbao-$2" ns 2> "$t/err") || got="no answer ($(tr '\n' ' ' < "$t/err" | cut -c1-200))"
+  if [ "$got" = "$3" ]; then echo "ok   $2, $1: $got"; else echo "FAIL $2, $1: $got, expected $3"; : > "$t/failed"; fi
 }
 two() { line 60 ok "$1"; line 360 ok "$2"; }   # the two newest runs, newest first
 fresh=$(at 3600); late=$(at 46000); old=$(at 47400)
@@ -38,4 +38,9 @@ two "never $old" "never $old" | check "a missing backup is not a closed store" s
 { line 60 ok "$fresh"; line 360 problem "$fresh"; } | check "one bad run" sealed quiet
 two "$fresh" "$fresh" | check "lines come" status-silent quiet
 line 1500 ok "$fresh" | check "the last line is 25 minutes old" status-silent fires
-exit $rc
+if [ -e "$t/failed" ]; then failed=yes; else failed=no; fi; rm -f "$t/failed"
+# control: a wrong expectation must be noticed, or a red row above would not count either
+two "$fresh" "$fresh" | check "control, wrong on purpose" backup-old fires > "$t/control"
+grep -q '^FAIL backup-old, control, wrong on purpose: quiet' "$t/control" && [ -e "$t/failed" ] || { echo "FAIL control: a red row goes unnoticed"; exit 1; }
+[ "$failed" = no ] || exit 1
+echo "ok   control: a red row is noticed"

@@ -3,7 +3,7 @@
 # usage: alert-fires.sh RENDERED-ALERTS.yaml ALERT-NAME NAMESPACE < lines "AGE-IN-SECONDS<tab>BODY"; prints "fires" or "quiet"
 set -eu
 DOCKER=${DOCKER:-docker}
-CLICKHOUSE_IMAGE=${CLICKHOUSE_IMAGE:-docker.io/clickhouse/clickhouse-server:25.12@sha256:8a790dd3468db22b1d4e7b18a176f378ff5ff6053b9c48dd4ea1fa71a24c5ba6}
+CLICKHOUSE_IMAGE=${CLICKHOUSE_IMAGE:-docker.io/clickhouse/clickhouse-server:26.3@sha256:40e03b9b70de72bd50b9494e6d21f9afa2cd3b02cfe3059463e7c42e0fd51fdb}
 field() { awk -v name="  name: $2" -v key="  $3: " '/^---/{on=0} $0==name{on=1} on && index($0,key)==1 {print substr($0,length(key)+1); exit}' "$1"; }
 where=$(field "$1" "$2" where | jq -r .); type=$(field "$1" "$2" thresholdType)
 [ -n "$where" ] && [ -n "$type" ] || { echo "no Alert $2 in $1" >&2; exit 2; }
